@@ -6,18 +6,17 @@ after the repo is public and the name is secured).
 
 ## npm — the CLI tools
 
-`package.json` is already publish-ready: `bin` exposes 37 CLIs, among them `moorai-scan`, `moorai-aibom`,
+`package.json` is already publish-ready: `bin` exposes 35 CLIs, among them `moorai-aibom`,
 `moorai-guard`, `moorai-hook`, `moorai-ledger`, `moorai-redteam`, `moorai-agentwatch`,
 `moorai-destinations`, `moorai-profile`, `moorai-trace`, `moorai-shadow`, `moorai-compliance`, `moorai-verify-chain`,
 `moorai-stix`, `moorai-honeytokens`, `moorai-attest` and `moorai-receipt`; `exports` exposes
-`moorai/scan`, and `files` ships only `scan.mjs cli/ src/ data/ scripts/redteam.mjs
+`moorai/scan` (the detection engine as a library), and `files` ships only `scan.mjs cli/ src/ data/ scripts/redteam.mjs
 scripts/accepted-failures.mjs test/redteam/corpus.json` (not the Rust/Tauri host). `npm pack
 --dry-run` lists 81 files, 457.0 kB packed.
 
-The zero-install entry point is the pre-install skill gate — after publishing, anyone can run:
+After publishing, anyone can run:
 
 ```bash
-npx moorai-scan ./some-skill      # content-free verdict on a skill / MCP config before installing it
 npx moorai-aibom --format md      # content-free AI Bill of Materials for the machine
 npx moorai-guard -- "prompt"      # pre-flight guard for claude -p
 ```

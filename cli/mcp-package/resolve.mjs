@@ -1,88 +1,15 @@
-// MCP server launch command → package reference. Pure and offline: parses config text only.
-//
-// Config shapes covered (every MCP client listed in data/skill-surface.js):
-//   mcpServers {name:{command,args}}  — Claude Code/Desktop, Cursor, Cline, Windsurf, Amazon Q, Kiro, Continue
-//   servers    {name:{command,args}}  — VS Code .vscode/mcp.json, and `mcp.servers` inside VS Code settings
-//   context_servers {name:{command:{path,args}} | {command,args}} — Zed
-//   mcp_servers — Codex (TOML [mcp_servers.x], or the same key in JSON)
-//   arrays of {name?, command, args} — Continue's list form
-// The keys are searched recursively, so `.claude.json` → projects.<dir>.mcpServers is found too.
+// MCP server launch command → package reference. Pure and offline: parses the launch argv only.
+// Used by the runtime MCP checks (server reputation, package policy, local-write scope, AIBOM usage) and
+// the device report's package details.
 
-import { parseGithubSpec } from "./github.mjs";
-
-const SERVER_KEYS = new Set(["mcpServers", "servers", "context_servers", "mcp_servers", "mcpservers"]);
-const MAX_DEPTH = 8;
+// An exact npm version (no range, no dist-tag).
+export const EXACT_SEMVER = /^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 
 export function splitCommand(s) {
   const out = [];
   const re = /"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+)/g;
   let m;
   while ((m = re.exec(String(s)))) out.push(m[1] !== undefined ? m[1].replace(/\\(.)/g, "$1") : m[2] !== undefined ? m[2] : m[3]);
-  return out;
-}
-
-function strArray(v) {
-  return Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
-}
-
-function serverArgv(entry) {
-  if (!entry || typeof entry !== "object") return null;
-  let cmd = entry.command;
-  let args = strArray(entry.args);
-  if (cmd && typeof cmd === "object") { args = strArray(cmd.args); cmd = cmd.path; }
-  if (typeof cmd !== "string" || !cmd.trim()) return null;
-  const argv = entry.args === undefined && /\s/.test(cmd.trim()) ? splitCommand(cmd) : [cmd, ...args];
-  return argv.length ? argv : null;
-}
-
-function collectServers(node, depth, out) {
-  if (!node || typeof node !== "object" || depth > MAX_DEPTH) return;
-  if (Array.isArray(node)) { for (const v of node) collectServers(v, depth + 1, out); return; }
-  for (const [k, v] of Object.entries(node)) {
-    if (SERVER_KEYS.has(k) && v && typeof v === "object") {
-      const list = Array.isArray(v) ? v : Object.values(v);
-      for (const entry of list) {
-        const argv = serverArgv(entry);
-        if (argv) out.push(argv);
-      }
-    } else if (v && typeof v === "object") {
-      collectServers(v, depth + 1, out);
-    }
-  }
-}
-
-function tomlStrings(s) {
-  const out = [];
-  const re = /"((?:[^"\\]|\\.)*)"|'([^']*)'/g;
-  let m;
-  while ((m = re.exec(s))) out.push(m[1] !== undefined ? m[1].replace(/\\(.)/g, "$1") : m[2]);
-  return out;
-}
-
-// Just enough TOML for Codex: [mcp_servers.<name>] tables with `command = "…"` and `args = [ … ]`.
-export function parseCodexToml(text) {
-  const out = [];
-  let cur = null;
-  const flush = () => { if (cur && cur.command) out.push({ command: cur.command, args: cur.args }); };
-  const lines = String(text).split(/\r?\n/);
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i].trim();
-    if (line.startsWith("[")) {
-      flush();
-      cur = /^\[\s*mcp_servers\.[^\].]+\s*\]$/.test(line) || /^\[\s*mcp_servers\."[^"]+"\s*\]$/.test(line) ? { command: null, args: [] } : null;
-      continue;
-    }
-    if (!cur) continue;
-    const m = /^(command|args)\s*=\s*(.*)$/.exec(line);
-    if (!m) continue;
-    if (m[1] === "command") cur.command = tomlStrings(m[2])[0] || null;
-    else {
-      let buf = m[2];
-      while (!buf.includes("]") && i + 1 < lines.length) buf += "\n" + lines[++i];
-      cur.args = tomlStrings(buf.slice(0, buf.lastIndexOf("]") + 1));
-    }
-  }
-  flush();
   return out;
 }
 
@@ -193,9 +120,8 @@ export function resolveLaunch(argvIn) {
 }
 
 // argv → { ref: resolveLaunch's answer, spec: the raw package token a registry runner (npx, uvx …) was
-// given, or null }. The token stays on the device: cli/mcp-package/pkg-report.mjs reads the version spec
-// and whether it is a local path from it.
-export function launchSpec(argvIn) {
+// given, or null }.
+function launchSpec(argvIn) {
   let argv = argvIn.slice();
   const b0 = base(argv[0] || "");
   if (b0 === "cmd" && /^\/c$/i.test(argv[1] || "")) argv = argv.slice(2);
@@ -241,38 +167,4 @@ export function launchSpec(argvIn) {
   }
   if (isPathLike(argv[0])) return none({ ecosystem: "local", path: argv[0] });
   return none(unknown);
-}
-
-// config (parsed object, JSON text, or Codex TOML text) → [{ecosystem, name, version} | {ecosystem:"local", path} | …].
-// Duplicates (same ecosystem+name+version or path) are collapsed.
-export function resolveMcpPackages(config) {
-  let obj = config;
-  const argvs = [];
-  if (typeof config === "string") {
-    try { obj = JSON.parse(config); } catch { obj = null; }
-    if (obj === null) {
-      for (const s of parseCodexToml(config)) argvs.push([s.command, ...s.args]);
-    }
-  }
-  if (obj) collectServers(obj, 0, argvs);
-  const seen = new Set();
-  const out = [];
-  for (const argv of argvs) {
-    const ref = resolveLaunch(argv);
-    const key = [ref.ecosystem, ref.name, ref.version, ref.path, ref.runner].join("\0");
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(ref);
-  }
-  return out;
-}
-
-// "npm:@scope/pkg@1.2.3" / "pypi:mcp-server-fetch==1.0" / "github:owner/repo/skills/x@ref" → ref
-// (the CLI's --package form).
-export function parsePackageArg(arg) {
-  const m = /^(npm|pypi|github):(.+)$/i.exec(String(arg || "").trim());
-  if (!m) return null;
-  const eco = m[1].toLowerCase();
-  if (eco === "github") return parseGithubSpec(m[2]);
-  return eco === "npm" ? parseNpmSpec(m[2]) : parsePypiSpec(m[2]);
 }

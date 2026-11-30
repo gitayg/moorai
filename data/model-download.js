@@ -1,7 +1,5 @@
-// AI model downloads in one shell command, for the model-download detector (#76, report-only) and for
-// the queue that hands the downloaded files to the static model scanner (cli/model-scan-queue.mjs).
-// Nothing is scanned on the hook path: the hook only records what the command will fetch, and the
-// detached worker scans it after the download has settled.
+// AI model downloads in one shell command, for the model-download detector (#76, report-only). The
+// statement splitter and token helpers are shared with the provenance pin check (cli/model-pins-targets.mjs).
 //
 // Recognised (one statement at a time; statements split on newline, ";", "&&", "||" and "|"):
 //   ollama pull <model>                                  target: the Ollama model store
@@ -14,8 +12,7 @@
 //                                                        -O / --output-document / -P (wget), else the URL's
 //                                                        file name in the working directory
 // → [{ kind, target: { file?: string, dir?: string, store?: "ollama" | "hf-cache" } }]. Paths are as
-// written (relative paths resolve against the agent's cwd in the queue). Content-free for the detector:
-// it only gets a boolean.
+// written. Content-free for the detector: it only gets a boolean.
 const MAX = 200_000;
 const MAX_STATEMENTS = 400;
 export const MODEL_FILE_EXT = /\.(?:pt|pth|bin|ckpt|pkl|pickle|joblib|gguf|safetensors|onnx|h5|keras)$/i;

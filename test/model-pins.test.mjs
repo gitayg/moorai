@@ -1,9 +1,9 @@
 // Per-file runner:  node --test --import ./test/hermetic-env.mjs test/model-pins.test.mjs
 //
-// Model provenance pinning (cli/model-pins.mjs, cli/model-pins-targets.mjs, cli/model-pins-hook.mjs): the
-// pin policy and who may set it, the not-approved verdict next to the static verdicts, the background scan
-// paths (queue and store), the hook's load check by mode, and one load form end to end through the real
-// hook. Fixtures are synthetic; nothing is downloaded.
+// Model provenance pinning (cli/model-pins.mjs, cli/model-pins-targets.mjs, cli/model-pins-hook.mjs,
+// cli/model-pins-verify.mjs): the pin policy and who may set it, a file's approval, the background hashing
+// of loads the hook could not hash in time, the hook's load check by mode, and one load form end to end
+// through the real hook. Fixtures are synthetic; nothing is downloaded.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, utimesSync, existsSync } from "node:fs";
@@ -13,26 +13,24 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import http from "node:http";
 import { generateKeyPairSync, sign as edSign, createHash } from "node:crypto";
-import { resolveModelPins, applyPins, approvalOf, fileIdentity, readPinCache, PIN_CACHE_FILE } from "../cli/model-pins.mjs";
+import { resolveModelPins, approvalOf, fileIdentity, readPinCache, PIN_CACHE_FILE } from "../cli/model-pins.mjs";
 import { modelLoadTargets, ollamaBlobs } from "../cli/model-pins-targets.mjs";
 import { modelPinCheck } from "../cli/model-pins-hook.mjs";
-import { modelScanPosture } from "../cli/model-scan-posture.mjs";
-import { readQueue, QUEUE_FILE, SETTLE_MS } from "../cli/model-scan-queue.mjs";
-import { scanModelFile, sha256File } from "../cli/model-scan.mjs";
-import { run as scanCli } from "../cli/model-scan-cli.mjs";
+import { pinVerifyPosture } from "../cli/model-pins-verify.mjs";
+import { readQueue, QUEUE_FILE } from "../cli/model-pins-queue.mjs";
+import { sha256File, findModelFiles, detectFormat } from "../cli/model-files.mjs";
+import { BufferSource } from "../cli/byte-source.mjs";
 import { policyCanonical, policyDigest, POLICY_SIG_VERSION, publicKeyId } from "../cli/hook-core.mjs";
-import { PICKLES, torchZip, ggufModel, CLEAN_TEMPLATE } from "./model-scan-fixtures.mjs";
 import { rmTree } from "./fs-cleanup.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const HOOK = join(ROOT, "cli", "moorai-hook.mjs");
 function sandbox(t) { const d = mkdtempSync(join(tmpdir(), "moorai-model-pins-")); t.after(() => rmTree(d)); return d; }
 function put(p, buf) { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, buf); return p; }
-const ago = (p, ms) => { const s = (Date.now() - ms) / 1000; utimesSync(p, s, s); };
 const sha = (buf) => createHash("sha256").update(buf).digest("hex");
-const GOOD = ggufModel(CLEAN_TEMPLATE);
-const OTHER = Buffer.concat([ggufModel(CLEAN_TEMPLATE), Buffer.from("different weights")]);
-const EVIL = torchZip(PICKLES.osSystem);
+// A GGUF header (magic, version 3, zero tensors and keys) and some bytes: only the format sniff reads it.
+const GOOD = Buffer.concat([Buffer.from("GGUF"), Buffer.from([3, 0, 0, 0]), Buffer.alloc(16), Buffer.from("approved weights")]);
+const OTHER = Buffer.concat([GOOD, Buffer.from("different weights")]);
 const quiet = { warn: () => {} };
 
 // ---- the policy: who may set it, and how it fails ----
@@ -63,107 +61,67 @@ test("policy: an invalid pin policy fails closed", () => {
   assert.ok(warns.length && warns.every((m) => !m.includes("a".repeat(64)) && !m.includes("enforce")), "warnings name the key, never the value");
 });
 
-// ---- the verdict ----
-test("verdict: a pinned file passes; an unpinned one is not-approved; a pinned unsafe file stays unsafe; no hash is unverified", (t) => {
-  const d = sandbox(t);
-  const good = put(join(d, "good.gguf"), GOOD), other = put(join(d, "other.gguf"), OTHER), evil = put(join(d, "evil.pt"), EVIL);
-  const cfg = resolveModelPins({ modelPinMode: "block", modelPins: [{ sha256: sha(GOOD) }, { sha256: sha(EVIL) }] }, quiet);
-  const g = applyPins(scanModelFile(good), cfg);
-  assert.deepEqual([g.verdict, g.pin], ["clean", "pinned"]);
-  const o = applyPins(scanModelFile(other), cfg);
-  assert.deepEqual([o.verdict, o.pin], ["not-approved", "not-approved"]);
-  const e = applyPins(scanModelFile(evil), cfg);
-  assert.deepEqual([e.verdict, e.pin], ["unsafe", "pinned"], "a pin never overrides a static finding");
-  const e2 = applyPins(scanModelFile(evil), resolveModelPins({ modelPinMode: "block", modelPins: [] }, quiet));
-  assert.deepEqual([e2.verdict, e2.pin], ["unsafe", "not-approved"], "unsafe is not replaced by not-approved");
-  const big = applyPins({ verdict: "unscanned", sha256: null }, cfg);
-  assert.deepEqual([big.verdict, big.pin], ["not-approved", "unverified"]);
-  const off = applyPins(scanModelFile(other), resolveModelPins(null, quiet));
-  assert.deepEqual([off.verdict, off.pin], ["clean", undefined], "pinning off changes nothing");
+// ---- a file's approval ----
+test("approval: a pinned sha256 is pinned, another not-approved, no hash unverified, pinning off null", () => {
+  const cfg = resolveModelPins({ modelPinMode: "block", modelPins: [{ sha256: sha(GOOD) }] }, quiet);
+  assert.equal(approvalOf(sha(GOOD), cfg), "pinned");
+  assert.equal(approvalOf(sha(OTHER), cfg), "not-approved");
+  assert.equal(approvalOf(null, cfg), "unverified");
+  assert.equal(approvalOf(sha(GOOD), resolveModelPins(null, quiet)), null);
 });
 
-test("CLI: --pin and the policy file's modelPins; NOT-APPROVED exits 1; a pinned unsafe file prints UNSAFE", (t) => {
+test("model files: the format is sniffed from the header, an extension-less blob is found by its magic", (t) => {
   const d = sandbox(t);
-  const good = put(join(d, "m", "good.gguf"), GOOD);
-  put(join(d, "m", "other.gguf"), OTHER);
-  const evil = put(join(d, "e", "evil.pt"), EVIL);
-  const cap = () => { let s = ""; return { out: (x) => (s += x), err: (x) => (s += x), text: () => s }; };
-  let c = cap();
-  assert.equal(scanCli([good, "--pin", sha(GOOD)], c), 0);
-  assert.match(c.text(), /\(pinned\)/);
-  c = cap();
-  assert.equal(scanCli([join(d, "m"), "--pin", sha(GOOD)], c), 1);
-  assert.match(c.text(), /NOT-APPROVED/);
-  assert.match(c.text(), /1 not approved/);
-  const polFile = put(join(d, "pol.json"), JSON.stringify({ modelPinMode: "block", modelPins: [{ sha256: sha(EVIL) }] }));
-  c = cap();
-  assert.equal(scanCli([evil, "--policy", polFile], c), 1);
-  assert.match(c.text(), /^UNSAFE/m);
-  assert.equal(scanCli([good, "--pin", "nothex"], cap()), 2);
+  assert.equal(detectFormat("x.gguf", new BufferSource(GOOD)), "gguf");
+  assert.equal(detectFormat("blob", new BufferSource(GOOD)), "gguf");
+  assert.equal(detectFormat("saved_model.pb", new BufferSource(Buffer.from("anything"))), "tf-savedmodel");
+  assert.equal(detectFormat("notes.txt", new BufferSource(Buffer.from("plain text here"))), null);
+  put(join(d, "m", "a.gguf"), GOOD);
+  put(join(d, "m", "sha256-abc"), OTHER);
+  put(join(d, "m", "readme.md"), "# not a model");
+  assert.deepEqual(findModelFiles(join(d, "m")).files.map((f) => f.path).sort(), [join(d, "m", "a.gguf"), join(d, "m", "sha256-abc")]);
+  assert.equal(sha256File(join(d, "m", "a.gguf")), sha(GOOD));
 });
 
-// ---- the background paths: the download queue and the store scan ----
+// ---- the background hashing of loads the hook could not hash in time ----
 function queued(st, items) { mkdirSync(st, { recursive: true }); writeFileSync(join(st, QUEUE_FILE), JSON.stringify({ items })); }
-test("queue: an unpinned download raises one MODEL_NOT_APPROVED alert with the hash prefix only; a pinned one none; a pinned unsafe one stays MODEL_FILE_UNSAFE", (t) => {
+test("pin verify: a queued unpinned file raises one MODEL_NOT_APPROVED alert with the hash prefix only; a pinned one none; the cache is filled", (t) => {
   const d = sandbox(t), st = join(d, ".moorai");
-  const good = put(join(d, "dl", "good.gguf"), GOOD), other = put(join(d, "dl2", "other.gguf"), OTHER), evil = put(join(d, "dl3", "evil.pt"), EVIL);
-  for (const p of [good, other, evil]) ago(p, 2 * SETTLE_MS);
-  const ts = Date.now() - 2 * SETTLE_MS;
-  queued(st, [good, other, evil].map((path) => ({ kind: "curl-model", path, isFile: true, ts })));
-  const policy = { modelPinMode: "block", modelPins: [{ sha256: sha(GOOD) }, { sha256: sha(EVIL) }] };
-  const r = modelScanPosture({ policy, home: d, stateDir: st, admin: null });
-  assert.equal(r.field.pinMode, "block");
-  assert.equal(r.field["not-approved"], 1);
-  assert.equal(r.field.unsafe, 1);
-  assert.equal(r.field.clean, 1);
-  const na = r.alerts.filter((a) => a.reasonCode === "MODEL_NOT_APPROVED");
-  assert.equal(na.length, 1);
-  assert.equal(na[0].threatId, 76);
-  assert.equal(na[0].modelFile.hashPrefix, sha(OTHER).slice(0, 12));
-  assert.equal(na[0].modelFile.pinned, false);
-  assert.equal(na[0].modelFile.format, "gguf");
-  const wire = JSON.stringify(na);
+  const good = put(join(d, "m", "good.gguf"), GOOD), other = put(join(d, "m2", "other.gguf"), OTHER);
+  const ts = Date.now();
+  queued(st, [good, other].map((path) => ({ kind: "pin-verify", path, isFile: true, ts })));
+  const policy = { modelPinMode: "block", modelPins: [{ sha256: sha(GOOD) }] };
+  const r = pinVerifyPosture({ policy, stateDir: st, admin: null });
+  assert.equal(r.notes.verified, 2);
+  assert.equal(r.alerts.length, 1);
+  const a = r.alerts[0];
+  assert.deepEqual([a.threatId, a.reasonCode, a.tool, a.modelFile.hashPrefix, a.modelFile.pinned, a.modelFile.format], [76, "MODEL_NOT_APPROVED", "load:model-pins", sha(OTHER).slice(0, 12), false, "gguf"]);
+  const wire = JSON.stringify(r.alerts);
   assert.ok(!wire.includes(sha(OTHER)) && !wire.includes(d) && !wire.includes("other"), "no full hash, path or name");
-  const un = r.alerts.find((a) => a.reasonCode === "MODEL_FILE_UNSAFE");
-  assert.equal(un.modelFile.pinned, true, "pinned and still unsafe");
   r.commit([]);
   assert.deepEqual(readQueue(st), []);
-  // The scan filled the hook's hash cache, keyed by identity, not by path.
   const cache = readPinCache(st);
   assert.equal(cache[fileIdentity(other).key], sha(OTHER));
+  assert.equal(cache[fileIdentity(good).key], sha(GOOD));
   assert.ok(!readFileSync(join(st, PIN_CACHE_FILE), "utf8").includes("other.gguf"));
-  queued(st, [{ kind: "curl-model", path: other, isFile: true, ts }]);
-  const r2 = modelScanPosture({ policy, home: d, stateDir: st, admin: null });
-  assert.equal(r2.alerts.filter((a) => a.reasonCode === "MODEL_NOT_APPROVED").length, 0, "once per file content");
+  queued(st, [{ kind: "pin-verify", path: other, isFile: true, ts }]);
+  assert.equal(pinVerifyPosture({ policy, stateDir: st, admin: null }).alerts.length, 0, "once per file content");
 });
 
-test("queue: a pin-verify item (a load the hook could not hash) is hashed fresh, even over a remembered verdict", (t) => {
+test("pin verify: nothing queued is nothing to do; pinning off drops the queue; over the budget waits for the next run", (t) => {
   const d = sandbox(t), st = join(d, ".moorai");
+  assert.equal(pinVerifyPosture({ policy: null, stateDir: st, admin: null }), null);
   const p = put(join(d, "big.gguf"), GOOD);
-  ago(p, 2 * SETTLE_MS);
-  const ts = Date.now();
-  queued(st, [{ kind: "curl-model", path: p, isFile: true, ts: ts - 2 * SETTLE_MS }]);
-  modelScanPosture({ policy: null, home: d, stateDir: st, admin: null }).commit([]);
-  rmTree(join(st, PIN_CACHE_FILE));
-  let scans = 0;
-  queued(st, [{ kind: "pin-verify", path: p, isFile: true, ts }]);
-  const r = modelScanPosture({ policy: { modelPinMode: "ask", modelPins: [{ sha256: sha(GOOD) }] }, home: d, stateDir: st, admin: null, scan: (path, o) => { scans++; return scanModelFile(path, o); } });
-  assert.equal(scans, 1, "not taken from model-scan-state");
-  assert.equal(r.field.clean, 1);
-  r.commit([]);
-  assert.equal(readPinCache(st)[fileIdentity(p).key], sha(GOOD));
+  queued(st, [{ kind: "pin-verify", path: p, isFile: true, ts: Date.now() }]);
+  const over = pinVerifyPosture({ policy: { modelPinMode: "ask", modelPins: [{ sha256: sha(GOOD) }] }, stateDir: st, admin: null, maxBytes: 4 });
+  assert.deepEqual([over.notes.verified, over.notes.pending], [0, 1]);
+  over.commit([]);
+  assert.equal(readQueue(st).length, 1, "kept for the next run");
+  const off = pinVerifyPosture({ policy: null, stateDir: st, admin: null });
+  assert.equal(off.alerts.length, 0);
+  off.commit([]);
   assert.deepEqual(readQueue(st), []);
-});
-
-test("store scan: pins apply to the opt-in inventory of the model stores", (t) => {
-  const d = sandbox(t), st = join(d, ".moorai");
-  const store = join(d, "store");
-  put(join(store, "a.gguf"), GOOD);
-  put(join(store, "b.gguf"), OTHER);
-  const r = modelScanPosture({ policy: { modelScan: { inventory: "scan" }, modelPinMode: "report", modelPins: [{ sha256: sha(GOOD) }] }, home: d, stateDir: st, admin: null, stores: [{ dir: store }] });
-  assert.equal(r.field.clean, 1);
-  assert.equal(r.field["not-approved"], 1);
-  assert.equal(r.alerts.filter((a) => a.reasonCode === "MODEL_NOT_APPROVED" && a.tool === "inventory:model-scan").length, 1);
+  assert.equal(pinVerifyPosture({ policy: null, stateDir: st, admin: null, write: false }), null, "read-only: nothing");
 });
 
 // ---- the hook check ----
@@ -231,10 +189,10 @@ test("hook check: a file past the hash budget is unverified (asked / denied), qu
   const rep = modelPinCheck({ ...base, policy: { modelPinMode: "report", modelPins: [{ sha256: sha(GOOD) }] }, budget: 16 });
   assert.deepEqual([rep.decision, rep.alerts.length], ["allow", 1], "report: allowed with an alert, never silently");
   assert.deepEqual(readQueue(st).map((x) => [x.kind, x.path]), [["pin-verify", p]], "queued once for the background hash");
-  // The background scan hashes it; the next check is decided from the cache with no hash on the hook path.
-  const T = Math.floor((Date.now() - 2 * SETTLE_MS) / 1000);
+  // The background hashing fills the cache; the next check is decided from it with no hash on the hook path.
+  const T = Math.floor((Date.now() - 120_000) / 1000);
   utimesSync(p, T, T);
-  modelScanPosture({ policy: block([sha(GOOD)]), home: d, stateDir: st, admin: null }).commit([]);
+  pinVerifyPosture({ policy: block([sha(GOOD)]), stateDir: st, admin: null }).commit([]);
   let hashed = 0;
   const cached = modelPinCheck({ ...base, policy: block([sha(GOOD)]), budget: 16, hash: (x) => { hashed++; return sha256File(x); } });
   assert.deepEqual([cached.decision, hashed], ["allow", 0]);
@@ -327,12 +285,11 @@ test("end to end: block denies an unpinned llama-server load, allows the pinned 
   const allow = await runHook(home, { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "llama-server -m good.gguf --port 8080" }, session_id: "s-mp", cwd: proj });
   assert.ok(!/"permissionDecision":"(deny|ask)"/.test(allow), allow);
   assert.ok(existsSync(join(st, PIN_CACHE_FILE)), "the hook remembered the hashes it computed");
-  // The detached modelscan worker gets the pins too: a queued, settled download that is not pinned. The day's
+  // The detached modelpins worker gets the pins too: a queued load the hook could not hash in time. The day's
   // posture beat (spawned by the first event) also drains the queue, so it finishes first.
   assert.ok(await until(() => existsSync(join(st, "inventory-detectors.json"))), "the day's posture beat finished");
-  const dl = put(join(proj, "dl", "fresh.gguf"), Buffer.concat([GOOD, Buffer.from("downloaded")]));
-  ago(dl, 2 * SETTLE_MS);
-  writeFileSync(join(st, QUEUE_FILE), JSON.stringify({ items: [{ kind: "curl-model", path: dl, isFile: true, ts: Date.now() - 2 * SETTLE_MS }] }));
+  const big = put(join(proj, "big", "fresh.gguf"), Buffer.concat([GOOD, Buffer.from("not hashed in time")]));
+  writeFileSync(join(st, QUEUE_FILE), JSON.stringify({ items: [{ kind: "pin-verify", path: big, isFile: true, ts: Date.now() }] }));
   await runHook(home, { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" }, session_id: "s-mp", cwd: proj });
-  assert.ok(await until(() => c.alerts.some((x) => x.reasonCode === "MODEL_NOT_APPROVED" && x.tool === "download:model-scan")), "the worker applied the signed policy's pins");
+  assert.ok(await until(() => c.alerts.some((x) => x.reasonCode === "MODEL_NOT_APPROVED" && x.tool === "load:model-pins")), "the worker applied the signed policy's pins");
 });

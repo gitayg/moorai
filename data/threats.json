@@ -2194,7 +2194,7 @@
         "MCP05"
       ],
       "owaspMcpPartial": {
-        "MCP04": "MCP server launches held when unpinned, off the org's pinned version or failing a critical pre-install check (mcpPackagePolicy), and known-compromised releases denied at install and at MCP launch; exact versions only, no transitive dependencies, no signature verification",
+        "MCP04": "MCP server launches held when unpinned, off the org's pinned version or carrying a critical reputation code (mcpPackagePolicy), and known-compromised releases denied at install and at MCP launch; exact versions only, no transitive dependencies, no signature verification",
         "MCP05": "remote scripts piped to a shell and installs from untrusted sources"
       },
       "attack": [

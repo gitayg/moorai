@@ -334,8 +334,8 @@ test("hook e2e: benign twins stay silent on the same surfaces", async () => {
     const home = makeHome(port);
     const mine = new Set(ARTIFACT_DETECTORS.map((d) => d.threatId));
     try {
-      // A model DOWNLOAD is not collection (#77) and not a load. Since the static model scanner it is reported
-      // as #76 by its own detector, model-download (data/detectors-model-download.js, test/model-scan-posture.test.mjs),
+      // A model DOWNLOAD is not collection (#77) and not a load. It is reported as #76 by its own detector,
+      // model-download (data/detectors-model-download.js, test/model-download.test.mjs),
       // so that one report is expected here and nothing else.
       await runHook(home, { tool_name: "Bash", tool_input: { command: "huggingface-cli download meta-llama/Llama-3-8B --local-dir ./m" } });
       const download = alerts.splice(0).filter((a) => mine.has(a.threatId));

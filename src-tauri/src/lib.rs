@@ -642,17 +642,15 @@ fn mcp_caps(cfg: &serde_json::Value) -> serde_json::Value {
     serde_json::json!({ "net": net, "fs": fs, "cred": cred })
 }
 
-// `pkg` (mcp_pkg.rs): package ecosystem, name, version spec, pinned, maintainer count and scan verdict,
-// derived from the launch config here (never sent) plus the Node side's ~/.moorai/mcp-pkg.json.
-struct PkgCtx { cache: serde_json::Value, now_ms: f64 }
-
-fn mcp_collect(map: &serde_json::Map<String, serde_json::Value>, scope: &str, out: &mut Vec<serde_json::Value>, seen: &mut std::collections::HashSet<String>, pkg: &PkgCtx) {
+// `pkg` (mcp_pkg.rs): package ecosystem, name, version spec and pinned, derived from the launch config
+// here (never sent).
+fn mcp_collect(map: &serde_json::Map<String, serde_json::Value>, scope: &str, out: &mut Vec<serde_json::Value>, seen: &mut std::collections::HashSet<String>) {
     for (name, cfg) in map {
         if name.is_empty() || !seen.insert(format!("{scope}:{name}")) { continue; }
         let remote = cfg.get("url").is_some()
             || cfg.get("type").and_then(|v| v.as_str()) == Some("sse")
             || cfg.get("transport").and_then(|v| v.as_str()) == Some("sse");
-        let mut entry = serde_json::json!({ "name": name, "scope": scope, "transport": if remote { "remote" } else { "stdio" }, "caps": mcp_caps(cfg), "pkg": mcp_pkg::pkg_for(cfg, &pkg.cache, pkg.now_ms) });
+        let mut entry = serde_json::json!({ "name": name, "scope": scope, "transport": if remote { "remote" } else { "stdio" }, "caps": mcp_caps(cfg), "pkg": mcp_pkg::pkg_for(cfg) });
         if let Some(reason) = mcp_risk(cfg) { entry["risk"] = serde_json::Value::String(reason.into()); }
         out.push(entry);
     }
@@ -661,20 +659,19 @@ fn mcp_collect(map: &serde_json::Map<String, serde_json::Value>, scope: &str, ou
 #[tauri::command]
 fn device_mcp() -> serde_json::Value {
     let home = platform::home_dir();
-    device_mcp_in(&home, mcp_pkg::now_ms())
+    device_mcp_in(&home)
 }
 
-fn device_mcp_in(home: &str, now_ms: f64) -> serde_json::Value {
-    let pkg = PkgCtx { cache: mcp_pkg::read_cache(home), now_ms };
+fn device_mcp_in(home: &str) -> serde_json::Value {
     let mut servers: Vec<serde_json::Value> = vec![];
     let mut seen = std::collections::HashSet::new();
     // Claude Code — ~/.claude.json (global + per-project mcpServers)
     if let Ok(txt) = std::fs::read_to_string(format!("{home}/.claude.json")) {
         if let Ok(j) = serde_json::from_str::<serde_json::Value>(&txt) {
-            if let Some(m) = j.get("mcpServers").and_then(|v| v.as_object()) { mcp_collect(m, "claude", &mut servers, &mut seen, &pkg); }
+            if let Some(m) = j.get("mcpServers").and_then(|v| v.as_object()) { mcp_collect(m, "claude", &mut servers, &mut seen); }
             if let Some(projs) = j.get("projects").and_then(|v| v.as_object()) {
                 for (_, pv) in projs {
-                    if let Some(m) = pv.get("mcpServers").and_then(|v| v.as_object()) { mcp_collect(m, "claude", &mut servers, &mut seen, &pkg); }
+                    if let Some(m) = pv.get("mcpServers").and_then(|v| v.as_object()) { mcp_collect(m, "claude", &mut servers, &mut seen); }
                 }
             }
         }
@@ -682,7 +679,7 @@ fn device_mcp_in(home: &str, now_ms: f64) -> serde_json::Value {
     // Cursor — ~/.cursor/mcp.json
     if let Ok(txt) = std::fs::read_to_string(format!("{home}/.cursor/mcp.json")) {
         if let Ok(j) = serde_json::from_str::<serde_json::Value>(&txt) {
-            if let Some(m) = j.get("mcpServers").and_then(|v| v.as_object()) { mcp_collect(m, "cursor", &mut servers, &mut seen, &pkg); }
+            if let Some(m) = j.get("mcpServers").and_then(|v| v.as_object()) { mcp_collect(m, "cursor", &mut servers, &mut seen); }
         }
     }
     serde_json::json!({ "servers": servers })
@@ -901,14 +898,13 @@ pub fn run() {
 mod device_mcp_tests {
     use serde_json::json;
 
-    // The device report's mcp entries carry pkg, filled from the config and the Node side's cache, and
-    // nothing of the launch command, its arguments or env.
+    // The device report's mcp entries carry pkg, filled from the config, and nothing of the launch command,
+    // its arguments or env. A stale ~/.moorai/mcp-pkg.json an older agent left behind is not read.
     #[test]
     fn device_mcp_reports_pkg_and_no_launch_details() {
-        let dir = std::env::temp_dir().join(format!("moorai-rs-devmcp-{}-{}", std::process::id(), crate::mcp_pkg::now_ms() as u64));
+        let dir = std::env::temp_dir().join(format!("moorai-rs-devmcp-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0)));
         std::fs::create_dir_all(dir.join(".moorai")).unwrap();
         std::fs::create_dir_all(dir.join(".cursor")).unwrap();
-        let now = 1_792_454_400_000f64;
         std::fs::write(dir.join(".claude.json"), json!({ "mcpServers": {
             "weather": { "command": "npx", "args": ["-y", "@acme/weather-mcp@2.1.0", "--token", "SECRET-ARG-9Z", "/Users/alice/clients"], "env": { "ACME_API_KEY": "sk-live-ENV-3" } },
             "git": { "command": "uvx", "args": ["mcp-server-git"] },
@@ -917,14 +913,14 @@ mod device_mcp_tests {
             "remote": { "type": "http", "url": "https://mcp.internal.corp/x?token=abc" }
         } }).to_string()).unwrap();
         std::fs::write(dir.join(".cursor/mcp.json"), json!({ "mcpServers": { "img": { "command": "docker", "args": ["run", "-i", "registry.internal.corp:5000/team/img:1"] } } }).to_string()).unwrap();
-        std::fs::write(dir.join(".moorai").join(crate::mcp_pkg::PKG_CACHE_FILE), json!({ "v": 1, "entries": {
-            "npm:@acme/weather-mcp@2.1.0": { "m": { "count": 1, "org": false, "at": now - 1000.0 }, "s": { "verdict": "warn", "findings": ["single-maintainer", "/etc/passwd"], "at": now - 1000.0 } }
+        std::fs::write(dir.join(".moorai").join("mcp-pkg.json"), json!({ "v": 1, "entries": {
+            "npm:@acme/weather-mcp@2.1.0": { "m": { "count": 1, "org": false, "at": 1_792_454_400_000f64 }, "s": { "verdict": "warn", "findings": ["single-maintainer", "/etc/passwd"], "at": 1_792_454_400_000f64 } }
         } }).to_string()).unwrap();
         let home = dir.to_string_lossy().to_string();
-        let out = super::device_mcp_in(&home, now);
+        let out = super::device_mcp_in(&home);
         let servers = out["servers"].as_array().unwrap();
         let by = |n: &str| servers.iter().find(|s| s["name"] == n).unwrap().clone();
-        assert_eq!(by("weather")["pkg"], json!({ "eco": "npm", "name": "@acme/weather-mcp", "version": "2.1.0", "pinned": true, "maintainers": 1, "maintainersOrg": false, "scan": { "verdict": "warn", "findings": ["single-maintainer"] } }));
+        assert_eq!(by("weather")["pkg"], json!({ "eco": "npm", "name": "@acme/weather-mcp", "version": "2.1.0", "pinned": true, "maintainers": null, "maintainersOrg": null, "scan": null }));
         assert_eq!(by("git")["pkg"], json!({ "eco": "pypi", "name": "mcp-server-git", "version": null, "pinned": false, "maintainers": null, "maintainersOrg": null, "scan": null }));
         assert_eq!((by("tilde")["pkg"]["version"].clone(), by("tilde")["pkg"]["pinned"].clone()), (json!("~1.4.2"), json!(false)));
         assert_eq!(by("local")["pkg"]["eco"], "local");

@@ -1828,5 +1828,5 @@ DETECTORS.push(...AGENT_DEPLOY_DETECTORS);
 DETECTORS.push(...EXFIL_DETECTORS);
 // Hiding techniques in skill and instruction files (padding, HTML comments, concealment from the user, text
 // aimed at reviewers, persistence into memory) go LAST, so where another detector of the same threat also
-// fires, the engine keeps the specific one and skill triage names it (data/detectors-skill-hiding.js).
+// fires, the engine keeps the specific one and Skill Analysis names it (data/detectors-skill-hiding.js).
 DETECTORS.push(...SKILL_HIDING_DETECTORS);

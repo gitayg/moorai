@@ -12,8 +12,8 @@ import { join, dirname } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
-import { BufferSource } from "../cli/model-scan-bytes.mjs";
-import { zipEntries, readEntry } from "../cli/model-scan-zip.mjs";
+import { BufferSource } from "../cli/byte-source.mjs";
+import { zipEntries, readEntry } from "../cli/zip-reader.mjs";
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const EXT = join(ROOT, "browser-ext");

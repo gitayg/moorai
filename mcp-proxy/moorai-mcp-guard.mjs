@@ -340,7 +340,7 @@ function egressGate(msg, tool, argsHash) {
 // default: an alert (content-free: band, score, category codes) on first sight or a version change when
 // the band is below "good". Only an org policy's mcpReputation.blockBelow on an enforcing device refuses
 // calls, and it refuses them at tools/call like every other gate here. Unenrolled: a coach note instead.
-// Network only when the policy opts in (registry lookup / SkillTriage feed); never a path or an env var.
+// Local evidence only: no network, and never a path or an env var off the device.
 const REP_DECL = { command: REAL_CMD, args: REAL_ARGS };
 // #65 — the secrets this server's results carried, in memory (cli/mcp-secret-egress.mjs).
 const OUT_SECRETS = createOutboundSecrets();
@@ -360,7 +360,7 @@ function reportReputation(rep) {
 }
 function startReputation() {
   REP_READY = ensurePolicy()
-    .then(() => assessServer(REP_DECL, { policy: repPolicy(), engine: ENGINE || undefined, catalogue: POLICY && POLICY.mcpCatalogue }))
+    .then(() => assessServer(REP_DECL))
     .then((rep) => { REP = rep; if (rep.firstSeen || rep.versionChanged) { reportReputation(rep); reportPackage(packageJudgement(), null); } return rep; })
     .catch(() => null);
   return REP_READY;
@@ -873,7 +873,7 @@ async function observeTools(tools, { driftDone = false, shape = { complete: fals
   // (c) the server's reputation: its own tool metadata is a first-sight signal too.
   if (repFindings.length) {
     try {
-      const rep = addToolSignals(REP_DECL, repFindings.map((f) => ({ threatId: f.threatId, riskLevel: f.riskLevel })), { catalogue: POLICY && POLICY.mcpCatalogue });
+      const rep = addToolSignals(REP_DECL, repFindings.map((f) => ({ threatId: f.threatId, riskLevel: f.riskLevel })));
       REP = rep;
       if (rep.changed) reportReputation(rep);
     } catch { /* reputation is evidence; never let it touch the tool stage */ }

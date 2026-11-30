@@ -24,7 +24,7 @@
 //
 // Path handling: docs, fixtures and examples are never judged (only protected surfaces are); test files are
 // judged only for the test signal; repository tooling (.github, .gitlab, ...) and UI component files are not
-// judged; runtime code and config get the rest. cli/mcp-package/paths.mjs notRuntimeReason decides "test".
+// judged; runtime code and config get the rest. cli/repo-paths.mjs notRuntimeReason decides "test".
 //
 // A new file (no "before") is judged only for protected surfaces: creating a config with alerting off is
 // scaffolding as often as it is suppression, and nothing was weakened that existed.
@@ -32,7 +32,7 @@
 // Linear time: every pattern here is free of overlapping quantifiers (the quote scanner below replaces a
 // backtracking regex), so with the MAX size bound the analysis of one write is bounded in time too.
 import { resolve, relative, isAbsolute } from "node:path";
-import { notRuntimeReason, TOOLING_PATH } from "./mcp-package/paths.mjs";
+import { notRuntimeReason, TOOLING_PATH } from "./repo-paths.mjs";
 import { protectedPathHit, protectedKeyChanged, memoryPathHit, realOf } from "./oversight-surfaces.mjs";
 import { words, switchKind, listKind, wiringFamily, TEST_GUARD_WORDS, valueKind } from "./oversight-vocab.mjs";
 

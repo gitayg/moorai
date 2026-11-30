@@ -320,78 +320,33 @@ so deleting it removes this second layer and leaves the first.
 The launch command the proxy wraps is scored once, at startup, and cached per server identity + version
 in `~/.moorai/mcp-reputation.json` (`cli/mcp-reputation.mjs`, scoring in `data/mcp-reputation.js`). A
 score starts at 100; each signal subtracts its weight; bands are good ≥ 80, fair ≥ 60, poor ≥ 35, bad.
-Signals, all offline unless the policy opts in:
+Every signal is local: nothing is fetched, and no package is downloaded or read.
 
 - the package name against the known-malicious / popular-library list and the popular MCP server list
-  (`data/popular-mcp-servers.js`, from the SkillTriage catalogue seed) — `pkg-known-malicious`,
-  `pkg-typosquat`, `mcp-typosquat`; an unpinned `npx -y pkg` (no exact version: none, `latest`, `^1.4`, `~1.4`) — `unpinned-version`;
-- the copy npx already installed under `~/.npm/_npx`, read with the package heuristics and scoped engine
-  scan SkillTriage runs — `pkg-install-script-remote`, `pkg-remote-code`, …;
+  (`data/popular-mcp-servers.js`) — `pkg-known-malicious`, `pkg-typosquat`, `pkg-ecosystem-confusion`,
+  `mcp-typosquat`; an unpinned `npx -y pkg` (no exact version: none, `latest`, `^1.4`, `~1.4`) — `unpinned-version`;
+- the kind of launch — `local-source`, `docker-image`, `remote-server`, `unresolved-launch`;
 - the server's own `tools/list` — `tool-poisoning` (#60, including `mcp-tool-cred-path`),
-  `tool-hidden-content` (#50), `tool-metadata`;
-- opt-in `mcpReputation.lookup: "registry"` — MoorAI's `analyzePackage` on the exact registry artifact
-  (only the public name and version reach the public registry): `new-package`, `name-not-published`;
-  and, in parallel, the **repository link** below;
-- opt-in `mcpReputation.feed: true` — SkillTriage's published verdicts, downloaded whole with a bare GET
-  and matched on the device (`catalogue-do-not-install`, `catalogue-review`, …), so the request names no
-  server;
-- the signed MoorAI MCP catalogue — top-level policy key `mcpCatalogue: { url, publicKeys }`: fetched whole
-  (https, at most daily) and used only after its ed25519 signature verifies against a key from the policy,
-  `MOORAI_CATALOGUE_PUBKEY` or `/etc/moorai/catalogue.pub`; the same `catalogue-*` codes (npm and PyPI
-  servers), kept on the re-score after `tools/list`, and a `no-findings` verdict is evidence only. The cache
-  is refetched when its fetch time is in the future, a catalogue past its signed (mandatory) `expiresAt` is
-  refused, cached or fetched, and a catalogue below the highest `seq` this device accepted from that key is refused. Format, generator and trust rules: `docs/CAPABILITY_SPEC.md`,
-  "Signed MCP server and skill catalogue".
-
-Both opt-in requests honour the registry mirrors (`MOORAI_NPM_REGISTRY`, `MOORAI_PYPI_URL`,
-`MOORAI_MCP_REGISTRY`, `MOORAI_GITHUB_RAW_URL`, `MOORAI_GITHUB_CODELOAD_URL`, https only) and
-`MOORAI_OFFLINE=1`, which skips the lookup (evidence `registry-not-checked-offline`) and uses the feed copy
-already on disk. The variables are read from the proxy's own environment.
+  `tool-hidden-content` (#50), `tool-metadata`.
 
 Report-only by default: a content-free alert (`MCP: server reputation`, band, score, category codes —
 never a package name, path, argument or env var) on first sight or a version change when the band is
 below good. `mcpReputation.blockBelow: <n>` refuses `tools/call` to a server scoring below `n` on an
 enforcing device; unenrolled, it coaches instead. `mcpReputation.enabled: false` turns it off. The same
 score appears in `moorai-aibom` (`reputation` per MCP server) and `moorai-shadow`. The Claude Code hook
-scores offline and reuses a registry result the proxy already cached.
+scores the same way and shares the cache, so it also sees the tool-metadata codes the proxy added.
 
-**The repository link** (part of the opt-in registry lookup; [`../cli/mcp-repo-link.mjs`](../cli/mcp-repo-link.mjs),
-pure half in [`../data/repo-link.js`](../data/repo-link.js)). Does the package link to a real repository that
-is actually its own?
-
-1. **Registry provenance first**, when the publisher produced it: npm `dist.attestations` (the SLSA
-   predicate's workflow repository) or PyPI Trusted Publishing (`attestation_bundles[].publisher.repository`),
-   compared with the repository the package declares. The registry checked the link at publish time.
-2. **Otherwise the repository's own manifest**, read raw from github.com or gitlab.com at the declared
-   directory or the root (`package.json` `name`; `pyproject.toml`, `setup.cfg`, `setup.py`), must name the
-   same package. A monorepo root is searched at up to 6 candidate folders; not finding the package there
-   is unverified, never a mismatch.
-
-| Reason code | Weight | Meaning |
-|---|--:|---|
-| `repo-mismatch` | 30 | provenance, or the repository's own manifest, names a different package |
-| `repo-unreachable` | 15 | the host says the declared repository is not publicly there (deleted, private, placeholder) |
-| `repo-missing` | 5 | no repository declared, or it cannot be parsed |
-
-Timeouts, 5xx, 429, a host it cannot read and a dynamic name are evidence only, never a signal: unknown is
-not bad. Bounds: 4 s per request, 10 s in total, at most 12 requests, redirects followed by hand (at most
-two) and only within the registries, github.com and gitlab.com. Only the public package name and version
-go to the registry and the public owner / repo / directory the registry published go to the code host; no
-local path, argument, environment value or identifying header.
-
-Measured on 325 popular servers: provenance 128, verified 80, none declared 98, unverified 7,
-unreachable 8, mismatch 2 (one of them a false positive after a rename, `blender-mcp`).
-
-**Limits.** Sigstore signatures on provenance are read, not re-verified. The manifest is read at `HEAD`,
-so a package renamed after publishing reads as a mismatch. Repositories on bitbucket.org and codeberg.org
-are not verified.
+Removed in v1.48.0: the opt-in registry lookup (`mcpReputation.lookup`: the package download and static
+analysis, the repository link and the maintainer count), the read of the copy npx installed, the external
+verdict feed (`mcpReputation.feed`) and the signed catalogue (`mcpCatalogue`). A policy that still sets
+those keys is accepted; they are ignored.
 
 ### the server's PACKAGE: pinned, approved, not known-bad (`mcpPackagePolicy`)
 
 The launch command the guard wraps also decides whether calls are held by the signed policy's
 `mcpPackagePolicy` (`../cli/mcp-package-policy.mjs`): an npm or PyPI launch with no exact version, a version
-other than the policy's pin, a reputation reason that fails a critical `moorai-mcp-check` check (including the
-registry codes when `mcpReputation.lookup` is on), or a release on the known-bad list (`knownBadPackages`,
+other than the policy's pin, a critical reputation code (a documented malicious or typosquatted name, poisoned
+or hidden tool metadata), or a release on the known-bad list (`knownBadPackages`,
 default block). `report` (the default) posts one content-free alert with the reputation's first-sight alert;
 `block` answers each `tools/call` with an `isError` result the server never receives; `ask` forwards and
 records, because a desktop host has no prompt. A version change the reputation cache noticed is reported, not

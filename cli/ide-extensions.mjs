@@ -21,8 +21,8 @@ import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { knownBadExtension } from "../data/ide-extension-advisories.js";
 import { POPULAR_IDE_EXTENSIONS } from "../data/popular-ide-extensions.js";
-import { FileSource } from "./model-scan-bytes.mjs";
-import { zipEntries, readEntry } from "./model-scan-zip.mjs";
+import { FileSource } from "./byte-source.mjs";
+import { zipEntries, readEntry } from "./zip-reader.mjs";
 
 const SELF = dirname(fileURLToPath(import.meta.url));
 export const IDE_LIMITS = Object.freeze({

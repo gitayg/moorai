@@ -949,7 +949,6 @@
       "evidence": [
         "reputation",
         "reputation-cli",
-        "repo-link",
         "det-pkg-install",
         "det-typosquat",
         "pkg-known-bad",

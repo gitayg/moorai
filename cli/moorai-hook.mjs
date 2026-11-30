@@ -106,7 +106,7 @@ import { normalizeToolInput, normalizeHookInput } from "./tool-input.mjs";
 // MXC containment runs on Windows only: elsewhere every use below is behind a win32 check, and the posture
 // worker loads it itself. Loaded at startup there, as before.
 const { resolveContainment, containmentDecision, wrapFallback, hostKind, capableForHook, containmentAlert, denyReason, planWrap, unwrapCommand, wrapConfig, writeWrap, wrappedInput, launchesWxcExec, ENFORCED_HOSTS, WRAP_NOTE } = process.platform === "win32" ? await import("./containment-enforce.mjs") : {};
-import { queueModelDownload, modelScanDue } from "./model-scan-queue.mjs";
+import { pinVerifyDue } from "./model-pins-queue.mjs";
 import { resolveModelPins, MODEL_NOT_APPROVED } from "./model-pins.mjs";
 import { approvalGate } from "./approval-routing.mjs";
 import { receiptIntake, receiptRequest, receiptAnswer } from "./receipt-step.mjs";
@@ -1573,25 +1573,23 @@ async function runTokenUsageWorker() {
   return exitWhenDrained(0);
 }
 
-// ---- static model scan of downloads (cli/model-scan-queue.mjs, cli/model-scan-posture.mjs) ----
-// The Bash branch queues what a model download fetches (detector model-download, #76, report-only); any
-// later hook event spawns this worker once the queue has an entry past its settle time. The scan never
-// runs on the hook's own path. Enrolled devices only: the result is a console alert.
-function maybeModelScan() {
+// ---- background hashing for model provenance pins (cli/model-pins-verify.mjs) ----
+// A model load the pin check could not hash within its budget is queued (cli/model-pins-hook.mjs); any later
+// hook event spawns this worker, which hashes it off the hook path and fills the hash cache. Enrolled devices
+// only: a file that is not pinned is a console alert.
+function maybePinVerify() {
   try {
-    if (!isEnrolled(CONFIG) || !modelScanDue({ stateDir: STATE_DIR })) return;
-    spawn(process.execPath, [...process.execArgv, SELF, "modelscan"], { detached: true, stdio: "ignore", env: workerEnv() }).unref();
-  } catch { /* the model scan is advisory; fail-open */ }
+    if (!isEnrolled(CONFIG) || !pinVerifyDue({ stateDir: STATE_DIR })) return;
+    spawn(process.execPath, [...process.execArgv, SELF, "modelpins"], { detached: true, stdio: "ignore", env: workerEnv() }).unref();
+  } catch { /* advisory; fail-open */ }
 }
-async function runModelScanWorker() {
+async function runPinVerifyWorker() {
   try {
     if (!isEnrolled(CONFIG)) return exitHook();
     let policy = null;
     try { ({ policy } = await loadVerifiedPolicy(CONFIG, { network: false })); } catch { policy = null; }
-    const { modelScanPosture } = await import("./model-scan-posture.mjs");
-    // Downloads only: the store inventory belongs to the daily posture worker.
-    const ms = (policy && typeof policy.modelScan === "object" && policy.modelScan) || {};
-    const r = modelScanPosture({ policy: { ...(policy && typeof policy === "object" ? policy : {}), modelScan: { ...ms, inventory: "off" } }, stateDir: STATE_DIR, admin: ADMIN });
+    const { pinVerifyPosture } = await import("./model-pins-verify.mjs");
+    const r = pinVerifyPosture({ policy, stateDir: STATE_DIR, admin: ADMIN });
     if (r) {
       const failed = [];
       await Promise.all(r.alerts.map(async (a) => { let res = null; try { res = await post({ ...a, ...IDENTITY }); } catch { res = null; } if (!res || !res.ok) failed.push(a); }));
@@ -3085,8 +3083,8 @@ async function main() {
   if (cmd === "posturebeat") return runPostureBeatWorker(process.argv[3], process.argv[4], process.argv[5]);
   // The detached transcript token-usage reader (cli/transcript-usage.mjs). No stdin, no decision.
   if (cmd === "tokenusage") return runTokenUsageWorker();
-  // The detached static model scanner for downloads the hook queued (see maybeModelScan). No stdin, no decision.
-  if (cmd === "modelscan") return runModelScanWorker();
+  // The detached model-pin hashing worker (see maybePinVerify). No stdin, no decision.
+  if (cmd === "modelpins") return runPinVerifyWorker();
   // The detached alert sender (see handOffAlerts). No stdin, no decision.
   if (cmd === "alertpost") return runAlertPostWorker();
   // The detached allow-trail flusher (cli/action-trail.mjs). No stdin, no decision, no policy fetch.
@@ -3112,7 +3110,7 @@ async function main() {
   maybePostureBeat(input);
   // Token usage from Claude Code's own transcripts (cli/transcript-usage.mjs): a detached worker, at most once an hour.
   if (process.env.MOORAI_HOOK_HOST !== "shim" && isEnrolled(CONFIG)) (await import("./transcript-usage.mjs")).scheduleTranscriptUsage({ stateDir: STATE_DIR, spawnWorker: () => spawn(process.execPath, [...process.execArgv, SELF, "tokenusage"], { detached: true, stdio: "ignore", env: workerEnv() }).unref() });
-  maybeModelScan();
+  maybePinVerify();
   // MCP usage cross-check (cli/mcp-usage-beat.mjs): completed days go to a detached worker, at most once a day.
   scheduleMcpUsageFlush({ config: CONFIG, path: "hook", host: beatHost() || "unknown" });
   const tool = TOOL_ALIASES[input.tool_name] || input.tool_name || "";
@@ -3591,11 +3589,6 @@ async function main() {
     recordDestinations(tool, "host", extractHosts(ti.command), dec);
     // What this call downloads, for a later call that runs it. A denied call downloads nothing.
     if (dec !== "deny") recordFetched({ sessionId: SESSION_ID, fetched: fx.fetched });
-    // A model download: queue its target for the detached static model scanner (maybeModelScan). The
-    // download itself is only reported (#76 notify); nothing is scanned here.
-    if (dec !== "deny" && finds.some((f) => f.detectorId === "model-download") && isEnrolled(CONFIG) && !(policy.modelScan && policy.modelScan.downloads === "off")) {
-      queueModelDownload(ti.command, { cwd: typeof input.cwd === "string" && input.cwd ? input.cwd : process.cwd(), stateDir: STATE_DIR });
-    }
     return emit(dec, qtext ?? `${killIds.length ? "killed session" : "blocked"} via ${tool} — ${reasons.join(", ")}`, alts, bmask);
   }
   // ---- the write family: Write / Edit / MultiEdit / NotebookEdit ----
@@ -3747,15 +3740,15 @@ async function main() {
     };
     if (g.gate === "server") { why(REASON.MCP_SERVER_NOT_ALLOWED); post({ threatId: 25, category: "MCP: unapproved server", riskLevel: "Blocked", stage: "mcp", tool: `hook:${tool}`, ts: new Date().toISOString(), contentHash: djb2(server), ...IDENTITY, ...(signApproval(tool, argsH, "deny") || {}) }); audit("deny"); return emit("deny", g.reason, saferAlternativesFor([25])); }
     if (g.gate === "args") { why(REASON.MCP_ARG_RULE); post({ threatId: 0, category: "MCP: denied tool argument", riskLevel: "Blocked", stage: "mcp", tool: `hook:${tool}`, ts: new Date().toISOString(), contentHash: contentHash(args), ...IDENTITY, ...(signApproval(tool, argsH, "deny") || {}) }); audit("deny"); return emit("deny", g.reason); }
-    // MCP server reputation: evidence about the server's package (registry age, repo link, SkillTriage
-    // verdict). Reported on first sight or a version change; refused only below an org's blockBelow.
+    // MCP server reputation: local evidence about the server's launch (the package name, pinning, the launch
+    // kind, its tool metadata). Reported on first sight or a version change; refused only below an org's blockBelow.
     let rep = null;
     const { hookReputation } = await import("./mcp-reputation.mjs");
-    try { rep = hookReputation(server, { policy: policy.mcpReputation, enforce: !COACH, identityHash: contentHash, catalogue: policy.mcpCatalogue }); } catch { /* reputation is evidence; fail open */ }
+    try { rep = hookReputation(server, { policy: policy.mcpReputation, enforce: !COACH, identityHash: contentHash }); } catch { /* reputation is evidence; fail open */ }
     if (rep && rep.report) post({ ...rep.alert, ...IDENTITY });
     if (rep && (rep.action === "block" || rep.action === "coach")) { why(REASON.MCP_REPUTATION); audit("deny"); return emit("deny", `${tool} — MCP server reputation ${rep.rep.score}/100 (${rep.rep.band}: ${rep.rep.reasons.join(", ")}) is below your organization's threshold`); }
-    // MCP server package policy (cli/mcp-package-policy.mjs): an unpinned or unapproved version, a failed critical
-    // check, a known-bad release. From the verified policy only. A block denies here; an ask joins the gate below.
+    // MCP server package policy (cli/mcp-package-policy.mjs): an unpinned or unapproved version, a critical
+    // reputation code, a known-bad release. From the verified policy only. A block denies here; an ask joins the gate below.
     let pkHold = null;
     { const { mcpPackageHook } = await import("./mcp-package-policy.mjs"); try { pkHold = mcpPackageHook(server, { rep, policy: VERIFIED_POLICY ?? null, identityHash: contentHash }); } catch { pkHold = null; } }
     if (pkHold && pkHold.report) post({ ...pkHold.alert, ...(COACH && pkHold.decision !== "allow" ? { decision: "coach" } : {}), ts: new Date().toISOString(), ...IDENTITY });

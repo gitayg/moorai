@@ -1,30 +1,23 @@
-// `pkg` on each MCP server in the device report: the Rust mirror of cli/mcp-package/pkg-report.mjs (and
-// of the parts of cli/mcp-package/resolve.mjs it uses). Lets the console show single-maintainer,
-// unpinned, package version and package-scan data.
+// `pkg` on each MCP server in the device report, derived from its launch config (the parts of
+// cli/mcp-package/resolve.mjs it needs are mirrored here). Lets the console show unpinned servers and
+// package versions.
 //
-//   pkg = { eco: "npm"|"pypi"|"docker"|"local"|"other", name, version, pinned, maintainers, maintainersOrg,
-//           scan: { verdict: "clean"|"warn"|"block", findings: [code] } | null }
+//   pkg = { eco: "npm"|"pypi"|"docker"|"local"|"other", name, version, pinned, maintainers, maintainersOrg, scan }
+//
+// maintainers, maintainersOrg and scan are always null: they came from the MCP package registry lookup and
+// package scan, which this agent no longer runs; the keys stay so the console's contract is unchanged.
 //
 // Content-free: the launch command, its arguments and env are parsed here and dropped; only a registry
 // package name and the version spec as configured leave. A local package is eco "local" with no name; a
 // docker image on a non-public registry keeps no name or tag; a URL, git or remote launch is "other".
-// The maintainer count and scan verdict are read from ~/.moorai/mcp-pkg.json, which the Node side's
-// reputation path writes (7-day TTL per value). Everything, including what is read from that
-// user-writable file, is validated and bounded before it is sent. Parity with Node:
-// test/fixtures/mcp-pkg-cases.json and test/fixtures/mcp-pkg-cache.json are asserted by both test suites.
+// Every field is validated and bounded before it is sent. Fixture: test/fixtures/mcp-pkg-cases.json.
 
 use regex::Regex;
-use serde_json::{json, Map, Value};
-use std::collections::BTreeSet;
+use serde_json::{json, Value};
 use std::sync::OnceLock;
 
-pub const PKG_CACHE_FILE: &str = "mcp-pkg.json";
-const TTL_MS: f64 = 7.0 * 24.0 * 3600.0 * 1000.0;
-const FUTURE_SKEW_MS: f64 = 24.0 * 3600.0 * 1000.0;
 const MAX_NAME: usize = 214;
 const MAX_VERSION: usize = 64;
-const MAX_FINDINGS: usize = 32;
-const MAX_MAINTAINERS: f64 = 1000.0;
 const PUBLIC_REGISTRIES: &[&str] = &["docker.io", "index.docker.io", "registry-1.docker.io", "ghcr.io", "quay.io", "gcr.io", "mcr.microsoft.com", "public.ecr.aws", "registry.gitlab.com", "registry.k8s.io"];
 
 macro_rules! re {
@@ -48,23 +41,14 @@ re!(re_py_name, r"^[A-Za-z0-9][A-Za-z0-9._-]*$");
 re!(re_py_exact, r"^[A-Za-z0-9.!+_-]+$");
 re!(re_docker_name, r"^[a-z0-9]+(?:[._-]+[a-z0-9]+)*(?:/[a-z0-9]+(?:[._-]+[a-z0-9]+)*)*(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(?:@sha256:[0-9a-f]{64})?$");
 // The console's rule: no whitespace, backslash or "://", no leading "/" or "."; a version may start with
-// "~", a name may not (see pkg-report.mjs).
+// "~", a name may not.
 re!(re_version, r"^[0-9A-Za-z.+_~^<>=!*|,-]+$");
 re!(re_exact_semver, r"^v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$");
-re!(re_threat, r"^threat-\d{1,4}$");
 re!(re_python, r"^python(\d(\.\d+)?)?$");
 re!(re_guard, r"moorai-mcp-guard\.mjs$");
 re!(re_unparsed_remote, r"(?i)^(git\+|git:|github:|gitlab:|bitbucket:|npm:)");
 re!(re_local_archive, r"(?i)\.(tgz|tar\.gz|whl|zip)$");
 re!(re_win_ext, r"(?i)\.(exe|cmd|bat)$");
-
-fn vocab() -> &'static BTreeSet<String> {
-    static V: OnceLock<BTreeSet<String>> = OnceLock::new();
-    V.get_or_init(|| {
-        let j: Value = serde_json::from_str(include_str!("../../data/mcp-pkg-findings.json")).unwrap_or(Value::Null);
-        j.get("codes").and_then(|c| c.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default()
-    })
-}
 
 // ---- resolve.mjs subset ------------------------------------------------------------------------------
 
@@ -279,21 +263,10 @@ fn clean_name(eco: &str, v: &Value) -> Value {
 fn clean_version(v: &Value) -> Value {
     match v.as_str() { Some(s) if !s.is_empty() && s.chars().count() <= MAX_VERSION && re_version().is_match(s) && !s.starts_with(['/', '.']) => Value::String(s.to_string()), _ => Value::Null }
 }
-fn clean_count(v: &Value) -> Value {
-    match v.as_f64() { Some(f) if v.is_number() && f.is_finite() && f.fract() == 0.0 && f >= 1.0 => json!(f.min(MAX_MAINTAINERS) as i64), _ => Value::Null }
-}
-fn clean_scan(s: &Value) -> Value {
-    let Some(verdict) = s.get("verdict").and_then(|v| v.as_str()).filter(|v| ["clean", "warn", "block"].contains(v)) else { return Value::Null };
-    let set: BTreeSet<String> = s.get("findings").and_then(|f| f.as_array()).map(|a| a.iter().filter_map(|x| x.as_str())
-        .filter(|c| vocab().contains(*c) || re_threat().is_match(c)).map(str::to_string).collect()).unwrap_or_default();
-    json!({ "verdict": verdict, "findings": set.into_iter().take(MAX_FINDINGS).collect::<Vec<_>>() })
-}
-
 // Any value → the contract's pkg, every field validated.
 pub fn clamp(p: &Value) -> Value {
     let eco = match p.get("eco").and_then(|v| v.as_str()) { Some(e @ ("npm" | "pypi" | "docker" | "local" | "other")) => e, _ => "other" };
     let reg = matches!(eco, "npm" | "pypi" | "docker");
-    let meta = matches!(eco, "npm" | "pypi");
     let null = Value::Null;
     let g = |k: &str| p.get(k).unwrap_or(&null);
     json!({
@@ -301,13 +274,13 @@ pub fn clamp(p: &Value) -> Value {
         "name": if reg { clean_name(eco, g("name")) } else { Value::Null },
         "version": if reg { clean_version(g("version")) } else { Value::Null },
         "pinned": if reg && g("pinned").is_boolean() { g("pinned").clone() } else { Value::Null },
-        "maintainers": if meta { clean_count(g("maintainers")) } else { Value::Null },
-        "maintainersOrg": if meta && g("maintainersOrg").is_boolean() { g("maintainersOrg").clone() } else { Value::Null },
-        "scan": if meta { clean_scan(g("scan")) } else { Value::Null },
+        "maintainers": Value::Null,
+        "maintainersOrg": Value::Null,
+        "scan": Value::Null,
     })
 }
 
-// An MCP server config entry → pkg (maintainers and scan null). The config is never copied out.
+// An MCP server config entry → pkg. The config is never copied out.
 pub fn derive(cfg: &Value) -> Value {
     if cfg.get("url").and_then(|v| v.as_str()).map(|s| !s.is_empty()).unwrap_or(false) { return clamp(&json!({ "eco": "other" })); }
     let Some(argv) = decl_argv(cfg) else { return clamp(&json!({ "eco": "other" })) };
@@ -328,61 +301,17 @@ pub fn derive(cfg: &Value) -> Value {
     }
 }
 
-fn pkg_key(pkg: &Value) -> Option<String> {
-    let eco = pkg.get("eco").and_then(|v| v.as_str()).filter(|e| *e == "npm" || *e == "pypi")?;
-    let name = pkg.get("name").and_then(|v| v.as_str()).filter(|s| !s.is_empty())?;
-    let version = pkg.get("version").and_then(|v| v.as_str()).unwrap_or("");
-    Some(format!("{eco}:{}@{version}", name.to_lowercase()))
-}
-
-// ~/.moorai/mcp-pkg.json, or an empty cache when absent or not the expected shape.
-pub fn read_cache(home: &str) -> Value {
-    let empty = json!({ "v": 1, "entries": {} });
-    let Ok(txt) = std::fs::read_to_string(std::path::Path::new(home).join(".moorai").join(PKG_CACHE_FILE)) else { return empty };
-    match serde_json::from_str::<Value>(&txt) {
-        Ok(c) if c.get("v").and_then(|v| v.as_i64()) == Some(1) && c.get("entries").map(|e| e.is_object()).unwrap_or(false) => c,
-        _ => empty,
-    }
-}
-
-fn fresh(x: Option<&Value>, now: f64) -> bool {
-    let Some(at) = x.filter(|x| x.is_object()).and_then(|x| x.get("at")).and_then(|a| a.as_f64()) else { return false };
-    at.is_finite() && now - at <= TTL_MS && at - now <= FUTURE_SKEW_MS
-}
-
-// pkg + the cache → pkg with the fresh maintainer count and scan verdict, clamped again.
-pub fn with_meta(pkg: Value, cache: &Value, now_ms: f64) -> Value {
-    let Some(key) = pkg_key(&pkg) else { return pkg };
-    let Some(e) = cache.get("entries").and_then(|m| m.get(&key)).filter(|e| e.is_object()) else { return pkg };
-    let mut out: Map<String, Value> = pkg.as_object().cloned().unwrap_or_default();
-    let m = e.get("m").filter(|m| fresh(Some(m), now_ms) && !clean_count(m.get("count").unwrap_or(&Value::Null)).is_null());
-    if let Some(m) = m {
-        out.insert("maintainers".into(), m.get("count").cloned().unwrap_or(Value::Null));
-        out.insert("maintainersOrg".into(), Value::Bool(m.get("org").and_then(|o| o.as_bool()) == Some(true)));
-    }
-    if fresh(e.get("s"), now_ms) {
-        let s = clean_scan(e.get("s").unwrap_or(&Value::Null));
-        if !s.is_null() { out.insert("scan".into(), s); }
-    }
-    clamp(&Value::Object(out))
-}
-
-pub fn now_ms() -> f64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as f64).unwrap_or(0.0)
-}
-
 // The device report's entry point: one server's pkg.
-pub fn pkg_for(cfg: &Value, cache: &Value, now_ms: f64) -> Value { with_meta(derive(cfg), cache, now_ms) }
+pub fn pkg_for(cfg: &Value) -> Value { derive(cfg) }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const CASES: &str = include_str!("../../test/fixtures/mcp-pkg-cases.json");
-    const CACHE: &str = include_str!("../../test/fixtures/mcp-pkg-cache.json");
 
     #[test]
-    fn shared_fixture_matches_node() {
+    fn shared_fixture() {
         let fx: Value = serde_json::from_str(CASES).unwrap();
         let cases = fx["cases"].as_array().unwrap();
         assert!(cases.len() >= 40);
@@ -395,19 +324,9 @@ mod tests {
     }
 
     #[test]
-    fn shared_cache_fixture_matches_node() {
-        let fx: Value = serde_json::from_str(CACHE).unwrap();
-        let now = fx["now"].as_f64().unwrap();
-        for c in fx["cases"].as_array().unwrap() {
-            let p = pkg_for(&c["decl"], &fx["cache"], now);
-            for k in ["maintainers", "maintainersOrg", "scan"] { assert_eq!(p[k], c[k], "{} {k}: {p}", c["id"]); }
-        }
-    }
-
-    #[test]
     fn clamps_every_field() {
         let good = json!({ "eco": "npm", "name": "srv", "version": "1.0.0", "pinned": true, "maintainers": 2, "maintainersOrg": false, "scan": { "verdict": "clean", "findings": [] } });
-        assert_eq!(clamp(&good), good);
+        assert_eq!(clamp(&good), json!({ "eco": "npm", "name": "srv", "version": "1.0.0", "pinned": true, "maintainers": null, "maintainersOrg": null, "scan": null }));
         let with = |k: &str, v: Value| { let mut g = good.clone(); g[k] = v; clamp(&g) };
         assert_eq!(with("eco", json!("rubygems"))["eco"], "other");
         assert!(with("eco", json!("rubygems"))["name"].is_null());
@@ -416,20 +335,8 @@ mod tests {
         assert!(with("name", json!("/Users/alice/x"))["name"].is_null());
         assert!(with("version", json!("1".repeat(65)))["version"].is_null());
         assert!(with("version", json!("git+https://x"))["version"].is_null());
-        assert_eq!(with("maintainers", json!(50000))["maintainers"], 1000);
-        assert_eq!(with("maintainers", json!(3.0))["maintainers"], 3);
-        for bad in [json!(-1), json!(0), json!(1.5), json!("3"), Value::Null, json!({})] { assert!(with("maintainers", bad.clone())["maintainers"].is_null(), "{bad}"); }
-        let codes: Vec<Value> = vocab().iter().map(|c| json!(c)).chain([json!("threat-60"), json!("rm -rf /"), json!("/Users/alice")]).collect();
-        let many = with("scan", json!({ "verdict": "warn", "findings": codes }));
-        assert_eq!(many["scan"]["findings"].as_array().unwrap().len(), 32);
-        assert!(with("scan", json!({ "verdict": "evil", "findings": [] }))["scan"].is_null());
         let loc = clamp(&json!({ "eco": "local", "name": "secret-dir", "version": "1.0.0", "pinned": true, "maintainers": 3, "maintainersOrg": true, "scan": { "verdict": "clean", "findings": [] } }));
         assert_eq!(loc, json!({ "eco": "local", "name": null, "version": null, "pinned": null, "maintainers": null, "maintainersOrg": null, "scan": null }));
-    }
-
-    #[test]
-    fn vocabulary_is_loaded() {
-        assert!(vocab().contains("single-maintainer") && vocab().contains("pkg-remote-code") && vocab().len() >= 30);
     }
 
     #[test]
@@ -440,20 +347,5 @@ mod tests {
         assert_eq!(p["pinned"], true);
         let s = p.to_string();
         for leak in ["npx", "/usr/local", "internal.corp", "SECRET-ARG-9Z", "/Users", "ACME_API_KEY", "sk-live", "--token"] { assert!(!s.contains(leak), "leaked {leak}: {s}"); }
-    }
-
-    #[test]
-    fn reads_the_cache_file_from_home() {
-        let dir = std::env::temp_dir().join(format!("moorai-rs-pkg-{}-{}", std::process::id(), now_ms() as u64));
-        std::fs::create_dir_all(dir.join(".moorai")).unwrap();
-        let home = dir.to_string_lossy().to_string();
-        assert_eq!(read_cache(&home), json!({ "v": 1, "entries": {} }), "absent → empty");
-        std::fs::write(dir.join(".moorai").join(PKG_CACHE_FILE), "not json").unwrap();
-        assert_eq!(read_cache(&home), json!({ "v": 1, "entries": {} }), "unreadable → empty");
-        let fx: Value = serde_json::from_str(CACHE).unwrap();
-        std::fs::write(dir.join(".moorai").join(PKG_CACHE_FILE), fx["cache"].to_string()).unwrap();
-        let p = pkg_for(&json!({ "command": "npx", "args": ["-y", "@scope/srv@1.4.2"] }), &read_cache(&home), fx["now"].as_f64().unwrap());
-        assert_eq!(p["maintainers"], 1);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

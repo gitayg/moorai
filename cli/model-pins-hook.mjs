@@ -8,22 +8,22 @@
 // The sha256: from the hash cache when the file's identity (path, inode, size, mtime, ctime) is unchanged
 // since it was last hashed; otherwise hashed here while the command's files fit in HOOK_HASH_BUDGET_BYTES
 // (2 GiB, about 1 s at the 1.9-2.0 GiB/s measured on the dev Mac). A file past the budget is "unverified":
-// asked or denied by mode, never allowed silently, and queued for the background scan
-// (cli/model-scan-posture.mjs), which hashes it and fills the cache, so the next attempt is decided from
+// asked or denied by mode, never allowed silently, and queued for background hashing
+// (cli/model-pins-verify.mjs), which hashes it and fills the cache, so the next attempt is decided from
 // the cache. An Ollama blob's file name is the sha256 its manifest claims; it is compared with the file's
 // own hash and never trusted alone: the store is user-writable and a blob replaced in place keeps its name.
 //
 // Content-free alert (threat #76, reasonCode MODEL_NOT_APPROVED): the load kind, the format, a size class,
 // pinned false, verified, the first 12 hex of the sha256, the outcome. Never a path, a file name or a
 // model name.
-import { FileSource } from "./model-scan-bytes.mjs";
-import { detectFormat, sha256File, findModelFiles, SCAN_LIMITS } from "./model-scan.mjs";
-import { readQueue, writeQueue, QUEUE_TTL_MS } from "./model-scan-queue.mjs";
+import { FileSource } from "./byte-source.mjs";
+import { detectFormat, sha256File, findModelFiles, FILE_LIMITS } from "./model-files.mjs";
+import { readQueue, writeQueue, QUEUE_TTL_MS } from "./model-pins-queue.mjs";
 import { modelLoadTargets } from "./model-pins-targets.mjs";
 import { resolveModelPins, fileIdentity, readPinCache, cachedSha, rememberHashes, sizeClass, hashPrefix, MODEL_NOT_APPROVED } from "./model-pins.mjs";
 
 export const HOOK_HASH_BUDGET_BYTES = 2 * 1024 ** 3;
-const DIR_LIMITS = { ...SCAN_LIMITS, maxFiles: 64, maxDepth: 4, maxEntries: 5000 };
+const DIR_LIMITS = { ...FILE_LIMITS, maxFiles: 64, maxDepth: 4, maxEntries: 5000 };
 const OUTCOME = { report: "reported", ask: "asked", block: "blocked" };
 const DECISION = { report: "allow", ask: "ask", block: "deny" };
 const RISK = { report: "Medium", ask: "High", block: "Blocked" };

@@ -1,8 +1,7 @@
 // Model provenance pinning: run only the model files an administrator approved, by sha256.
 //
-// Static scanning (cli/model-scan.mjs) cannot see trojaned weights or a backdoor that waits for a trigger
-// word. A pin answers a different question: is this the exact file the administrator approved? It proves
-// which file runs, not that the file is free of a backdoor.
+// A pin answers one question: is this the exact file the administrator approved? It proves which file
+// runs, not that the file is free of a backdoor or trojaned weights.
 //
 // WHO DECIDES. Only the root-owned admin binding (cli/server-mode.mjs systemConfig()) and the verified
 // signed policy, in that order. The first of the two that carries either key decides both, wholesale: the
@@ -15,11 +14,11 @@
 // of the four exact lowercase values → "block" (the administrator asked for pinning and the value cannot
 // be read, so the strict reading applies). modelPins that is not an array, or an entry without a valid
 // sha256, pins nothing (the entry is skipped, never widened to a match). Each problem is warned about by
-// source and key, never the value, and flagged `invalid` for the posture report.
+// source and key, never the value, and flagged `invalid`.
 //
 // The hash cache (~/.moorai/model-pin-hashes.json, 0600) maps a file's identity (real path, device, inode,
 // size, mtime and ctime, hashed together: no path is stored) to its sha256, so a model too big to hash on
-// the hook path can be checked against the sha256 the background scan computed. Any change to the file's
+// the hook path can be checked against the sha256 the background hashing computed (cli/model-pins-verify.mjs). Any change to the file's
 // content changes its ctime, which an unprivileged process cannot set back. The cache is user-writable: a
 // same-user process that edits it can claim a pinned sha256 for an unpinned file. It is a measurement
 // cache, not a trust source, and that limit is stated in docs/CAPABILITY_SPEC.md.
@@ -75,24 +74,13 @@ export function resolveModelPins(policy, { admin = null, warn = defaultWarn } = 
 
 export const pinsActive = (cfg) => !!cfg && cfg.mode !== "off";
 
-// A scan record's approval. → "pinned" | "not-approved" | "unverified" (no sha256: over the size cap,
+// A file's approval. → "pinned" | "not-approved" | "unverified" (no sha256: over the size cap,
 // unreadable), or null when pinning is off.
 export function approvalOf(sha256, cfg) {
   if (!pinsActive(cfg)) return null;
   const s = normSha(sha256);
   if (!s) return "unverified";
   return cfg.pins.has(s) ? "pinned" : "not-approved";
-}
-
-// Adds `pin` to a scan record and moves its verdict to "not-approved" when the file is not pinned and the
-// static verdict is no worse than clean. unsafe and suspicious are never lowered or replaced: a pin never
-// overrides a static finding, and an unpinned unsafe file stays "unsafe" (with pin "not-approved").
-export function applyPins(rec, cfg) {
-  const a = approvalOf(rec && rec.sha256, cfg);
-  if (!a) return rec;
-  rec.pin = a;
-  if (a !== "pinned" && rec.verdict !== "unsafe" && rec.verdict !== "suspicious") rec.verdict = "not-approved";
-  return rec;
 }
 
 export function sizeClass(n) {

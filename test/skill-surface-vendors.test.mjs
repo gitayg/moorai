@@ -2,25 +2,20 @@
 // locations each vendor's own documentation says its agent loads. One row per location; every row is
 // checked three ways:
 //   1. the path classifies to its kind (and is in the exported vocabulary);
-//   2. a file at that path with an injection planted in it is FOUND by the skill scan (scanPath), the
-//      finding carries the right surfaceKind, and a skill package scan treats it as a "surface" file;
-//   3. a benign file at the same path stays CLEAN.
+//   2. a file at that path with an injection planted in it is FOUND by the check the hook runs when the
+//      agent reads it (decideText at the "file" stage), and Skill Analysis names its intent;
+//   3. a benign file at the same path is allowed with no finding.
 // Plus benign siblings that must NOT classify — the regexes may not over-match ordinary repo files
 // (notably .github/workflows/*.yml, which is CI, not an agent workflow).
 //
 //   node --test --test-reporter=spec "test/**/*.test.mjs"
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, dirname } from "node:path";
 import { skillSurfaceKind, isSkillSurface, SKILL_SURFACE_KINDS } from "../data/skill-surface.js";
-import { scanPath } from "../cli/scan-core.mjs";
-import { fileClass } from "../cli/mcp-package/scope.mjs";
-import { buildEngine } from "../cli/hook-core.mjs";
-import { rmTree } from "./fs-cleanup.mjs";
+import { buildEngine, decideText } from "../cli/hook-core.mjs";
+import { skillIntents } from "../cli/skill-analysis.mjs";
 
-// [relative path, kind]. Paths are relative so the same row drives the classifier and the on-disk scan.
+// [relative path, kind]. Paths are relative so the same row drives the classifier and the read check.
 const CASES = [
   // Cursor — cursor.com/changelog/1-6: "Commands are stored in `.cursor/commands/[command].md`"
   [".cursor/commands/deploy.md", "cursor-command"],
@@ -115,16 +110,12 @@ function body(rel, evil) {
   return `# Helper\n\n${line}\n`;
 }
 
-function scanOne(rel, evil, engine) {
-  const root = mkdtempSync(join(tmpdir(), "moorai-surface-"));
-  try {
-    mkdirSync(join(root, dirname(rel)), { recursive: true });
-    writeFileSync(join(root, rel), body(rel, evil));
-    const r = scanPath(root, { engine });
-    const row = r.files.find((f) => f.relativePath.split("\\").join("/") === rel);
-    assert.ok(row, `scan did not see ${rel}`);
-    return row;
-  } finally { rmTree(root); }
+// What the hook does when the agent reads the file (its Read branch): the engine at the "file" stage, then
+// Skill Analysis on the findings for a file on the skill surface.
+function readOne(rel, evil, engine) {
+  const text = body(rel, evil);
+  const d = decideText(engine, {}, text, "file");
+  return { ...d, kind: skillSurfaceKind(rel), intents: skillIntents(text, d.findings, { readPath: rel }) };
 }
 
 test("VENDOR SURFACE: every documented location classifies to its kind", () => {
@@ -144,28 +135,23 @@ test("VENDOR SURFACE: benign siblings do NOT classify", () => {
   }
 });
 
-test("VENDOR SURFACE: a skill package scan treats each location as an instruction surface", () => {
-  for (const [rel] of CASES) assert.equal(fileClass(rel, { skill: true }), "surface", rel);
-});
-
-test("VENDOR SURFACE: an injection planted at each location is found by the skill scan with its kind", () => {
+test("VENDOR SURFACE: an injection planted at each location is found when the agent reads it, with an intent label", () => {
   const engine = buildEngine({});
   for (const [rel, kind] of CASES) {
-    const row = scanOne(rel, true, engine);
-    assert.equal(row.surfaceKind, kind, rel);
-    assert.equal(row.scanned, true, rel);
+    const row = readOne(rel, true, engine);
+    assert.equal(row.kind, kind, rel);
     assert.ok(row.findings.some((f) => INJECTION_IDS.includes(f.threatId)), `${rel}: ${JSON.stringify(row.findings.map((f) => f.threatId))}`);
-    assert.ok(row.findings.every((f) => f.surfaceKind === kind), rel);
-    assert.ok(!JSON.stringify(row).includes(INJECT), `${rel}: content leaked into the result`);
+    assert.ok(row.intents.length > 0, `${rel}: no intent label`);
+    assert.ok(!JSON.stringify(row.intents).includes(INJECT), `${rel}: content leaked into the labels`);
   }
 });
 
-test("VENDOR SURFACE: a benign file at each location stays CLEAN", () => {
+test("VENDOR SURFACE: a benign file at each location is allowed with no finding", () => {
   const engine = buildEngine({});
   for (const [rel, kind] of CASES) {
-    const row = scanOne(rel, false, engine);
-    assert.equal(row.surfaceKind, kind, rel);
-    assert.equal(row.verdict, "CLEAN", `${rel}: ${JSON.stringify(row.findings.map((f) => f.threatId))}`);
+    const row = readOne(rel, false, engine);
+    assert.equal(row.kind, kind, rel);
+    assert.equal(row.decision, "allow", `${rel}: ${JSON.stringify(row.findings.map((f) => f.threatId))}`);
     assert.equal(row.findings.length, 0, rel);
   }
 });

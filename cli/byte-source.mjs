@@ -1,7 +1,7 @@
-// Bounded random-access reads for the model-file scanner (cli/model-scan.mjs). A source is either a
-// Buffer or an open file read in small windows, so a multi-gigabyte model is walked without being
-// loaded. Every read past the end throws ScanTruncated, which the format readers turn into a
-// "malformed" finding instead of a crash.
+// Bounded random-access reads for the binary readers (cli/zip-reader.mjs and its callers, and the model
+// format sniff in cli/model-files.mjs). A source is either a Buffer or an open file read in small windows,
+// so a large file is walked without being loaded. Every read past the end throws ScanTruncated, which a
+// caller turns into "unreadable" instead of a crash.
 import { openSync, readSync, closeSync, fstatSync } from "node:fs";
 
 export class ScanTruncated extends Error {
@@ -91,8 +91,3 @@ export class Cursor {
   }
 }
 
-// A short, printable description for local output only (CLI / doctor). Never sent off the device.
-export function safeDetail(s, max = 120) {
-  const t = String(s ?? "").replace(/[^\x20-\x7e]/g, "?");
-  return t.length > max ? `${t.slice(0, max)}…` : t;
-}

@@ -20,7 +20,6 @@ import { join, resolve, dirname, isAbsolute } from "node:path";
 import { homedir } from "node:os";
 import { statements, tokens, commandIndex, baseName } from "../data/model-download.js";
 import { modelLoadCalls } from "../data/model-load.js";
-import { storeDir } from "./model-scan-queue.mjs";
 
 export const LOAD_PREFILTER = /llama|vllm|ollama|torch\.load|pickle|joblib|dill|read_pickle|np\.load|numpy\.load|load_model|from_pretrained/;
 const LLAMA_CPP = new Set(["llama-server", "llama-cli", "llama-run", "llama-simple", "llama-simple-chat", "llama-bench", "llama-mtmd-cli", "llama-perplexity", "llama-embedding", "llama-quantize", "llamafile"]);
@@ -28,6 +27,9 @@ const MODEL_FLAGS = new Set(["-m", "--model", "-md", "--model-draft"]);
 const PY_PATH_CALLS = /^(?:torch\.load|c?[Pp]ickle\.loads?|_pickle\.loads?|joblib\.load|dill\.loads?|cloudpickle\.loads?|read_pickle|np\.load|numpy\.load|load_model|from_pretrained)$/;
 const MODELFILE_MAX = 64 * 1024;
 const OLLAMA_LAYERS = new Set(["application/vnd.ollama.image.model", "application/vnd.ollama.image.adapter", "application/vnd.ollama.image.projector"]);
+
+// The Ollama model store: OLLAMA_MODELS, else ~/.ollama/models (docs.ollama.com/faq, "Where are models stored?").
+const ollamaStore = ({ home = homedir(), env = process.env } = {}) => env.OLLAMA_MODELS || join(home, ".ollama", "models");
 
 const expandHome = (p, home) => (p === "~" ? home : p.startsWith("~/") ? join(home, p.slice(2)) : p);
 const pathLike = (v) => /^(?:\/|\.{1,2}\/|~\/|~$|[A-Za-z]:[\\/])/.test(v);
@@ -42,7 +44,7 @@ function local(v, base, home) {
 
 // An Ollama model name → the blobs its manifest names. → [{ path, claimed }] or null (no manifest).
 export function ollamaBlobs(name, { home = homedir(), env = process.env, platform = process.platform } = {}) {
-  const root = storeDir("ollama", { home, env, platform });
+  const root = ollamaStore({ home, env });
   if (!root || typeof name !== "string" || !name || name.length > 300 || name.includes("..")) return null;
   let ref = name, tag = "latest";
   const at = ref.lastIndexOf(":");

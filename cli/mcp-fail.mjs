@@ -12,9 +12,7 @@
 //          replaced by an isError result. One content-free alert, reasonCode FAIL_CLOSED.
 //
 // Coach mode (unenrolled, unmanaged) never refuses. Admin binding > signed policy > open; nothing
-// user-writable is read. The supply-chain floor is NOT governed by this: an MCP package MoorAI could not
-// fetch or verify stays REVIEW (cli/mcp-package.mjs) whatever the fail mode says, because "not
-// verified" is that check's verdict, not a failure to reach one.
+// user-writable is read.
 import { resolveFailMode } from "./fail-mode.mjs";
 import { REASON, ENFORCEMENT } from "./provenance.mjs";
 

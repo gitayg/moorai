@@ -91,11 +91,6 @@
       "path": "cli/mcp-reputation.mjs",
       "symbol": "export function assessServerSync"
     },
-    "repo-link": {
-      "name": "Registry provenance and repository link check",
-      "path": "cli/mcp-repo-link.mjs",
-      "symbol": "export async function checkRepoLink"
-    },
     "det-injection": {
       "name": "Instruction-override detectors (#3, inj-ignore)",
       "path": "data/detectors.js",

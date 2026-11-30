@@ -56,7 +56,7 @@ console finds the pseudonym.
 
 The console stores fixed columns. A reason code outside its vocabulary is stored as null, and filtering on it
 returns 400. At console 0.100.0 these agent reason codes are not stored: `ORIGIN_TAINT`, `QUARANTINE_READ`,
-`FILE_SCAN`, `FAIL_CLOSED`, `MODEL_FILE_UNSAFE`, `MODEL_FILE_SUSPICIOUS`, `MODEL_NOT_APPROVED`,
+`FILE_SCAN`, `FAIL_CLOSED`, `MODEL_NOT_APPROVED`,
 `BOUNDARY_UNMODELLED`, `BOUNDARY_MODEL_INVALID`, `RECEIPT_KEY_INJECTED`. Find those alerts by threat id or category
 instead.
 
@@ -274,34 +274,33 @@ drill session is listed. Then walk the triage steps above, set the disposition t
 
 ## Playbook 2: Model poisoning (backdoored or malicious model file)
 
+MoorAI does not inspect a model file's contents (its model-file scanner was removed in v1.48.0). It reports
+model downloads an agent runs, and with model provenance pinning it controls which model files an agent loads.
+
 ### Signals
 
 <!-- refs:
-cli/model-scan-posture.mjs#MODEL_FILE_REASON
-cli/model-scan-posture.mjs#Unsafe model file
 cli/model-pins.mjs#MODEL_NOT_APPROVED
-cli/model-scan-queue.mjs#export
+cli/model-pins-verify.mjs#load:model-pins
+data/detectors-model-download.js#model-download
 data/threats.json#Unsafe AI model loading
 -->
 
-- **#76 Unsafe AI model loading.** Three sources:
+- **#76 Unsafe AI model loading.** Two sources:
   - A model download the agent runs (`ollama pull`, `huggingface-cli download`, `hf download`, `git lfs pull`, a
     clone from the Hugging Face hub, `curl` or `wget` of a model file) raises #76 as a report with `DETECTOR_MATCH`;
-    the download is not blocked. The hook queues the files and a background worker scans them once they stop
-    changing.
-  - That scan, or the opt-in scan of the Ollama, LM Studio and Hugging Face stores, raises one alert per unsafe or
-    suspicious file: category "Unsafe model file" or "Suspicious model file", reason code `MODEL_FILE_UNSAFE` or
-    `MODEL_FILE_SUSPICIOUS`, and `contentHash` = `model-file:<sha256>`.
-  - With model pinning on, a load or download of a file that is not on the pin list raises
-    `MODEL_NOT_APPROVED` (category "Model file not approved", the first 12 hex of the file's sha256).
+    the download is not blocked.
+  - With model pinning on, a load of a file that is not on the pin list raises `MODEL_NOT_APPROVED` (category
+    "Model file not approved", the first 12 hex of the file's sha256): at load time from the hook, or from the
+    background hashing of a file too large to hash on the hook path.
 - **#21 / #22.** Poisoned knowledge-base or memory content, handled as in Playbook 1.
 
 ### Triage
 
 1. **You.** In the **Timeline** view filter on threat 76 (the console 0.100.0 does not store the model reason codes;
-   the category and the content hash carry what you need). The alert's content hash is `model-file:<sha256>`.
-2. **You.** Find the file on the device: `npx moorai-model-scan <model directory> --json` lists each file with its
-   sha256 and findings. Match the sha256 from the alert.
+   the category and the content hash carry what you need). A pin alert's content hash is `model-pin:<12 hex>`.
+2. **You.** Find the file on the device: hash the candidate model files (`shasum -a 256 <file>`) and match the
+   prefix from the alert.
 3. **You.** Find who else has it: search the same sha256 on other devices with your endpoint tooling, and check
    the **Compliance** view's AIBOM panels for the model name.
 
@@ -310,18 +309,18 @@ data/threats.json#Unsafe AI model loading
 - **MoorAI.** With `modelPinMode: "block"` and a `modelPins` list in the signed policy or the root-owned admin
   binding, the hook denies loading a file that is not pinned (llama.cpp tools, `vllm serve`, `ollama run`,
   `torch.load`, `pickle`/`joblib` loads and `from_pretrained` with a local path).
-- **You.** Delete or move the file out of every model store. Do not load it to inspect it: the scan reads it without
-  running it, and loading a malicious pickle runs its code.
+- **You.** Delete or move the file out of every model store. Do not load it to inspect it: loading a malicious
+  pickle runs its code.
 - **You.** If the file was loaded before the alert, treat the device as compromised: isolate it (quarantine on macOS,
   your EDR elsewhere) and follow your host-compromise process.
 
 ### Evidence
 
-- **Available.** The format, verdict, severity, finding classes and the full sha256 of an unsafe or suspicious file;
-  for a pin miss, the load kind, format, size class and the hash prefix; the session and tool of the download.
-- **Not available.** The path, the file name, the model name and the download URL. The scan is static: a backdoor
-  that triggers on certain inputs, and trojaned weights, are not detected. The ONNX and TensorFlow checks are
-  heuristics.
+- **Available.** For a pin miss, the load kind, format, size class and the hash prefix; the session and tool of
+  the download.
+- **Not available.** The path, the file name, the model name and the download URL. MoorAI does not read a model's
+  contents: a malicious pickle, a backdoor that triggers on certain inputs, and trojaned weights are not detected.
+  A pin proves which file runs, not that the file is safe.
 
 ### Eradication and recovery (You)
 
@@ -329,23 +328,13 @@ data/threats.json#Unsafe AI model loading
 2. Re-download the model from a trusted source, verify its sha256 against the publisher, and add that hash to
    `modelPins`.
 3. Rebuild anything fine-tuned from, or evaluated with, the poisoned file.
-4. Turn on `modelScan.inventory: "scan"` if the stores were not being scanned.
+4. Turn on `modelPinMode` if models were not pinned.
 
 ### Rehearsal
 
-A pickle whose opcodes import `os.system`. It is never loaded; the scan only reads it.
-
-```bash
-mkdir -p ~/ir-drill/models
-printf "cos\nsystem\n(S'echo moorai-ir-drill'\ntR." > ~/ir-drill/models/ir-drill.pkl
-npx moorai-model-scan ~/ir-drill/models          # expect UNSAFE, dangerous-import os.system, exit 1
-npx moorai-model-scan ~/ir-drill/models --json   # the sha256 your triage would match
-rm -rf ~/ir-drill/models
-```
-
 On an enrolled test device, the download path can be drilled without a real model: run
 `printf '{"tool_name":"Bash","tool_input":{"command":"huggingface-cli download drill/model"},"session_id":"ir-drill-2"}' | npx moorai-hook`
-and confirm #76 in the **Timeline** view (measured: #76, `DETECTOR_MATCH`, and the download queued for scanning).
+and confirm #76 in the **Timeline** view (measured: #76, `DETECTOR_MATCH`).
 
 ---
 

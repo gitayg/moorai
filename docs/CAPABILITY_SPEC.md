@@ -262,9 +262,7 @@ Claude Code GitHub Action, an Agent SDK service in a container
 - **Trust anchors from settings files are ignored on every device.** `MOORAI_BREAKGLASS_PUBKEY`,
   `MOORAI_POLICY_PUBKEY`, `MOORAI_OFFLINE_MODE` and the OTLP endpoint set by a user, project or local
   settings file's `env` block do not take effect and are reported (names only); managed settings, the
-  launching environment and the root-owned anchor files are trusted. The registry mirrors
-  (`MOORAI_NPM_REGISTRY`, `MOORAI_PYPI_URL`, `MOORAI_MCP_REGISTRY`, `MOORAI_GITHUB_RAW_URL`,
-  `MOORAI_GITHUB_CODELOAD_URL`) and `MOORAI_OFFLINE` follow the same rule, without the report.
+  launching environment and the root-owned anchor files are trusted.
 
 ### Detection brain — tiered escalation cascade
 Cheapest-and-most-private first; the escalation order *is* the privacy order.
@@ -988,122 +986,45 @@ is validated against.
 11e. **MCP server reputation** — a 0-100 score for an MCP server the first time it is seen, and again
    when its version changes ([`cli/mcp-reputation.mjs`](../cli/mcp-reputation.mjs),
    [`data/mcp-reputation.js`](../data/mcp-reputation.js)). Bands: good ≥ 80, fair ≥ 60, poor ≥ 35,
-   bad. Scored offline from the package name, the launch command and the copy npx already installed;
-   `mcpReputation.lookup: "registry"` and `mcpReputation.feed` (SkillTriage's published verdicts,
-   downloaded whole) are opt-in and run in the MCP proxy. Cached per server and version. The alert
+   bad. Scored from local evidence only: the package name ([`cli/mcp-package/names.mjs`](../cli/mcp-package/names.mjs)
+   and the popular MCP server list), whether the launch pins an exact version, the launch kind, and the
+   tool-stage findings on the server's own `tools/list` (added by the stdio guard and the gateway). Nothing
+   is fetched and no package is downloaded or read. Cached per server and version. The alert
    (`MCP: server reputation`) carries the score, band and reason codes only, and is posted when the band
    is below good. `mcpReputation.blockBelow` refuses a server below the threshold on an enrolled device
    and coaches on an unenrolled one; `enabled: false` turns it off. `moorai-aibom` and `moorai-shadow`
-   carry the reputation per server. Signals:
-   [`mcp-proxy/README.md`](../mcp-proxy/README.md).
+   carry the reputation per server. Signals: [`mcp-proxy/README.md`](../mcp-proxy/README.md).
 
-   The opt-in registry lookup also checks the **repository link**
-   ([`cli/mcp-repo-link.mjs`](../cli/mcp-repo-link.mjs), [`data/repo-link.js`](../data/repo-link.js)):
-   registry provenance first (npm `dist.attestations`, PyPI Trusted Publishing) compared with the
-   declared repository, otherwise the repository's own manifest on github.com or gitlab.com must name the
-   same package (up to 6 monorepo folders tried). `repo-mismatch` (30), `repo-unreachable` (15),
-   `repo-missing` (5); a timeout, 5xx, 429 or an unreadable host is evidence only, never a signal. 4 s per
-   request, 10 s and 12 requests in total, redirects only within the registries, github.com and
-   gitlab.com, public names only. **Limits.** Sigstore signatures are not re-verified. It compares
-   against `HEAD`, so a renamed package reads as a mismatch. bitbucket.org and codeberg.org are not
-   verified.
-
-   **Mirrors and offline.** The lookup's hosts follow `MOORAI_NPM_REGISTRY`, `MOORAI_PYPI_URL` (the JSON
-   API at `pypi/` under it), `MOORAI_MCP_REGISTRY`, `MOORAI_GITHUB_RAW_URL` and `MOORAI_GITHUB_CODELOAD_URL`
-   ([`cli/mcp-package/endpoints.mjs`](../cli/mcp-package/endpoints.mjs)): https only, no credentials,
-   query or fragment. An invalid value disables that endpoint instead of falling back to the public
-   host. With a mirror set, artifacts must come from the mirror's own host. `MOORAI_OFFLINE=1` skips the
-   lookup (evidence `registry-not-checked-offline`, not cached, so it runs once the device is online) and
-   the feed download (the copy on disk is used). There are no policy keys for mirrors: the variables are
-   read from the proxy's environment under the trusted-environment rule, so a value that a user, project
-   or local settings file sets in its `env` block, including `MOORAI_OFFLINE`, is ignored: a cloned
-   repository cannot point the lookup at a mirror that vouches for a malicious package, or switch it off.
-   Set mirrors in the launching environment or in managed settings. github.com and gitlab.com repository pages have no mirror. The
-   SkillTriage feed has no signature, so it is fetched from a URL only and no local snapshot file is
-   accepted. Registry metadata and artifact requests give up after 30 s without headers or body progress.
-
-   The same lookup counts the **accounts that can publish** the package
-   ([`cli/mcp-package/maintainers.mjs`](../cli/mcp-package/maintainers.mjs)): npm's top-level packument
-   `maintainers` ("people with permission to publish this package; not authoritative but informational")
-   or PyPI's `ownership.roles` (Owner / Maintainer users). Exactly one is `single-maintainer` (5): a weak
-   signal, since 127 of 238 listed npm servers and 67 of 85 listed PyPI servers with roles have one
-   (measured 2026-10-09), so on its own a server stays good. The accounts are counted and dropped: no
-   name, username or email is cached or reported. Only the count is kept (see the device report's `pkg`
-   below). Same 4 s request timeout and per-version cache as the rest of the lookup; an error gives no
-   signal. **Limits.** PyPI's free-text `author` / `maintainer` fields are not used. A
-   PyPI project owned by an organization is never called single-maintainer, because team access is not
-   listed in `roles`; an empty `roles` list is unknown. npm calls its list informational, and whether it
-   includes npm-organization team members is not documented.
+   Removed in v1.48.0, with the rest of MoorAI's pre-install scanning: the opt-in registry lookup
+   (`mcpReputation.lookup`: the registry artifact download and analysis, the repository link check and the
+   maintainer count), the read of the copy npx installed, the external verdict feed (`mcpReputation.feed`),
+   the signed catalogue (`mcpCatalogue`), `moorai-mcp-check` and the registry mirror variables. The policy
+   loader is not strict, so a policy that still sets those keys is accepted and they are ignored.
 
    **Package details in the device report (`pkg`).** Each MCP server in the desktop host's device report
    (`mcp[]`, stored by the console as `mcp_servers`) carries
    `pkg: { eco, name, version, pinned, maintainers, maintainersOrg, scan }` so the console can show
-   single-maintainer, unpinned, package-version and package-scan data. `eco` is `npm`, `pypi`, `docker`,
-   `local` or `other`. `name` is the registry package name (214 characters or fewer). `version` is the
-   version spec as configured (64 characters or fewer: `1.4.2`, `^1.4`, `latest`), or null when there is
-   none. `pinned` is true only for an exact version (npm `1.4.2`, PyPI `==1.4.2` / `@1.4.2`) or a docker
-   `@sha256:` digest; a tag or range is false, and a local or remote server is null. `maintainers` /
-   `maintainersOrg` are the registry maintainer count and organization ownership above. `scan` is
-   `{verdict: clean|warn|block, findings}` from the reputation score when the package's code was read
-   (the installed npx copy, or the opt-in registry artifact). The bands map as good to clean, fair or poor
-   to warn, and bad to block. `findings` are reason codes from a fixed vocabulary
-   ([`data/mcp-pkg-findings.json`](../data/mcp-pkg-findings.json): the reputation reasons and package
-   heuristic ids) or `threat-<n>`, 32 at most. Unknown codes are dropped.
+   unpinned servers and package versions. `eco` is `npm`, `pypi`, `docker`, `local` or `other`. `name` is
+   the registry package name (214 characters or fewer). `version` is the version spec as configured (64
+   characters or fewer: `1.4.2`, `^1.4`, `latest`), or null when there is none. `pinned` is true only for
+   an exact version (npm `1.4.2`, PyPI `==1.4.2` / `@1.4.2`) or a docker `@sha256:` digest; a tag or range
+   is false, and a local or remote server is null. `maintainers`, `maintainersOrg` and `scan` are always
+   null since v1.48.0 (they came from the removed registry lookup and package scan); the keys stay so the
+   console's contract is unchanged, and a `~/.moorai/mcp-pkg.json` an older agent left behind is not read.
 
    It is content-free. `pkg` is derived on the device from the launch config (npx / uvx / pipx / docker
-   arguments, parsed locally) by [`src-tauri/src/mcp_pkg.rs`](../src-tauri/src/mcp_pkg.rs). That module
-   mirrors [`cli/mcp-package/pkg-report.mjs`](../cli/mcp-package/pkg-report.mjs), and both are held to the
-   shared fixtures `test/fixtures/mcp-pkg-cases.json` and `mcp-pkg-cache.json`. The command, its arguments,
-   env, paths and URLs are never sent. A local script or file package is `eco: "local"` with `name: null`.
-   A URL, git, alias, inferred (`python -m`) or remote server is `eco: "other"` with `name: null`. A
-   docker image on a registry other than Docker Hub, ghcr.io, quay.io, gcr.io, mcr.microsoft.com,
-   public.ecr.aws, registry.gitlab.com or registry.k8s.io keeps no name or tag. A digest reference sends
-   the whole reference (`repo[:tag]@sha256:<hex>`) as `name`, with `version: null`. A name or version never
-   contains whitespace, a backslash or `://`, and never starts with `/` or `.`. A version may start with
-   `~` (`~1.4.2`, `~=1.4`, both `pinned: false`); a name may not. A spec with whitespace (`1.x || 2.x`) is
-   sent with `version: null`. Every field is validated and bounded on both sides, and again when the cache
-   is read back. The reputation score's `unpinned-version` reason uses the same exact-version rule, so
-   `latest`, `^1.4` and `~1.4` raise it too.
-
-   The maintainer count and scan verdict live in `~/.moorai/mcp-pkg.json`, keyed per `eco:name@version`.
-   Each value has a 7-day TTL, a day of future clock skew at most, and 512 entries at most. The verdict is
-   written whenever the reputation path scores a server (also on the hook path, which stays offline). The
-   count is written by the opt-in registry lookup (`mcpReputation.lookup: "registry"`, proxy only). Once
-   it expires, the proxy refreshes only the count, with one registry metadata request. No new request is
-   made on the hook path. **Limits.** Without the opt-in lookup, `maintainers` is null. A version range is
-   not resolved, so the count and verdict are joined on the spec as configured. A docker tag is never
-   counted as pinned.
-
-11e2. **Pre-install MCP check** — `moorai-mcp-check <package>`
-   ([`cli/moorai-mcp-check.mjs`](../cli/moorai-mcp-check.mjs),
-   [`cli/mcp-package/check.mjs`](../cli/mcp-package/check.mjs),
-   [`cli/mcp-package/check-items.mjs`](../cli/mcp-package/check-items.mjs)). Ten checks on a server
-   before it is installed, each pass, warn, fail or not checked with a one-line reason, from registry
-   metadata and published manifests only: the artifact is never downloaded or run, a remote URL is
-   parsed and never contacted, and the reputation cache is not written. (1) publisher: the name lists,
-   `mcp-typosquat`, `name-not-published` and the repository link (fail on a typosquat, an unpublished
-   name or `repo-mismatch`; warn when the publisher cannot be verified); (2) age: warn under 30 days; (3)
-   maintainers: warn on one; (4) npm `preinstall` / `install` / `postinstall` in the version manifest
-   (fail when it fetches or pipes remote code, warn otherwise); (5) authentication and (7) credential
-   names from the package's `server.json` on registry.modelcontextprotocol.io, found by its npm
-   `mcpName` / PyPI `mcp-name:` and used only when it lists this package (warn on an HTTP transport with
-   no secret, and on broad credentials: cloud secret keys, kubeconfig, admin / root / service-role keys,
-   passwords, database URLs, private keys, seed phrases); (6) a remote endpoint must be HTTPS to a
-   hostname, and is judged against `egressRules` / `egressDefault` when the policy has them; (8) tool
-   descriptions through the tool-stage engine (#60 and #50 fail, other findings warn) when a tools/list
-   JSON is supplied with `--tools`; (9) the spec pins an exact version (warn on none, a tag or a range);
-   (10) a MoorAI hook is registered (pass), only some MCP servers go through the stdio proxy or gateway
-   (warn), or nothing does (fail). Plus a metadata-only reputation score and band from the same weights,
-   and the SkillTriage verdict when `mcpReputation.feed` is on. `--json`; exit 1 when a check fails.
-   `--offline` (or `MOORAI_OFFLINE=1`) makes no request: (1) keeps its name checks and otherwise reports
-   the repository link not checked, (2)–(5) and (7) and the feed report `not-checked (offline)`; measured
-   0.08 s (10.1 s before on a host with no route out). The mirror variables of 11e apply; an invalid one
-   exits 2. `moorai-scan --package` / `--packages` take the same `--offline`: each package is
-   `not-checked (offline)` and REVIEW (fail-closed), in 0.08 s (10.6 s before).
-   **Limits.** Age, maintainers, auth, credentials and pinning have no fail state. PyPI install-time code
-   is not visible in its JSON API (not checked; an sdist-only release is noted). Auth, credentials and
-   transport for a package need a published `server.json`. MCP OAuth is not probed. An npm semver range is
-   not resolved (the latest version's manifest is read, and the reason says so).
+   arguments, parsed locally) by [`src-tauri/src/mcp_pkg.rs`](../src-tauri/src/mcp_pkg.rs), held to the
+   fixture `test/fixtures/mcp-pkg-cases.json`. The command, its arguments, env, paths and URLs are never
+   sent. A local script or file package is `eco: "local"` with `name: null`. A URL, git, alias, inferred
+   (`python -m`) or remote server is `eco: "other"` with `name: null`. A docker image on a registry other
+   than Docker Hub, ghcr.io, quay.io, gcr.io, mcr.microsoft.com, public.ecr.aws, registry.gitlab.com or
+   registry.k8s.io keeps no name or tag. A digest reference sends the whole reference
+   (`repo[:tag]@sha256:<hex>`) as `name`, with `version: null`. A name or version never contains
+   whitespace, a backslash or `://`, and never starts with `/` or `.`. A version may start with `~`
+   (`~1.4.2`, `~=1.4`, both `pinned: false`); a name may not. A spec with whitespace (`1.x || 2.x`) is sent
+   with `version: null`. Every field is validated and bounded. The reputation score's `unpinned-version`
+   reason uses the same exact-version rule, so `latest`, `^1.4` and `~1.4` raise it too. **Limits.** A
+   docker tag is never counted as pinned.
 
 11f. **Tool-result scanning** — what comes back into the agent after a tool runs. The Claude Code hook's
    `PostToolUse` matchers are `WebFetch`, `WebSearch`, `Bash`, `PowerShell`, `Agent`, `Task` and `mcp__.*`; the result
@@ -1390,7 +1311,7 @@ is validated against.
     [`cli/quarantine-reader.mjs`](../cli/quarantine-reader.mjs) `quarantineRead`: text from
     [`cli/quarantine-extract.mjs`](../cli/quarantine-extract.mjs) (plain text and anything that reads as UTF-8;
     HTML with tags, script and style removed; docx / xlsx / pptx document, comment, header, footer, note and
-    shared-string parts through `cli/model-scan-zip.mjs`; PDF through `pdftotext`; doc / rtf / odt through
+    shared-string parts through `cli/zip-reader.mjs`; PDF through `pdftotext`; doc / rtf / odt through
     macOS `textutil`; other files `unsupported` and never sent), cut at 200 KB; the model from
     [`cli/quarantine-model.mjs`](../cli/quarantine-model.mjs) (`fileQuarantineModel`; else, only under the
     admin binding's `fileQuarantineAutodetect`, Ollama 11434 then LM Studio 1234 from
@@ -2151,7 +2072,7 @@ cannot do (`"mask-rewrite"`).
   settles, so the caller runs nothing more. The process ends when its event loop is empty, with an unref'd
   one-second `process.exit` as a backstop. Callers: `moorai-hook`, `mcp-usage-beat flush`,
   `moorai-guard`, `moorai-mcp-guard` (after its stdout drains; it also clears its stop timers and releases
-  stdin), `moorai-agentwatch`, `moorai-redteam`, `moorai-backtest`, `moorai-scan`, `moorai-doctor` and
+  stdin), `moorai-agentwatch`, `moorai-redteam`, `moorai-backtest`, `moorai-doctor` and
   `moorai-cloud-inventory`. Exit codes are unchanged.
 - **Action-audit compaction** ([`cli/signals.mjs`](../cli/signals.mjs)). The compactor renamed its temp
   file over `action-audit.jsonl` while it still had the log open. Windows refuses that rename (EPERM), so
@@ -2168,8 +2089,7 @@ cannot do (`"mask-rewrite"`).
 `windows-latest`, one file at a time: with four at once, MCP gateway tests failed now and then on
 Windows (connection resets, and a gateway that exited `0xC0000409` before it listened), in v1.9.0 too.
 **Not proven:** Node 22 on Windows (only Node 24 was run on the test machine); that the other CLIs
-crashed before the fix (only the guard was seen to, as each makes a single fetch); and
-`moorai-scan --package` (no test drives its registry fetch).
+crashed before the fix (only the guard was seen to, as each makes a single fetch).
 
 ## Windows runtime validation (`moorai-windows-validate`)
 
@@ -3365,84 +3285,28 @@ run time or imported indirectly, a read misread as a write when a library's gene
 another object's call (the stricter direction), and connections without a shell are not seen; OT-subnet
 connections are the egress rule `cidr` field (§ Egress proxy, owned by F23). Not run against real devices.
 
-## Static model-file scanning (backlog #13, part a)
+## Model downloads (#76)
 
-`cli/model-scan.mjs` and its format readers inspect model files without loading or executing them. One
-verdict per file: format, findings `{ class, severity, count, details }`, severity, sha256. `details` are short
-local strings for the CLI (an import name, an op name, a domain); they never leave the device.
+The static model-file scanner (`moorai-model-scan`, the download scan and the opt-in store scan, policy key
+`modelScan`, heartbeat field `modelFiles`, reason codes `MODEL_FILE_UNSAFE` / `MODEL_FILE_SUSPICIOUS`) was
+removed in v1.48.0: scanning a model before it is used is no longer part of MoorAI. A policy that still sets
+`modelScan` is accepted and the key is ignored. What stays:
 
-- **Pickle** (`cli/model-scan-pickle.mjs`): an opcode walker for protocols 0-5 (table from CPython
-  `Lib/pickletools.py`) with a symbolic stack and memo, so `STACK_GLOBAL` resolves memoised strings.
-  Classes: `dangerous-import` critical (deny list of modules and `builtins` names, dunder segments, dotted
-  `pathlib` methods), `indirect-call` high (a callable that is not an imported global),
-  `unresolved-global` medium (`STACK_GLOBAL` on a computed string, `EXT*`), `nested-load` medium
-  (`torch.load`, `torch.storage._load_from_bytes`, `numpy.load`), `unknown-import` low, `malformed` medium,
-  `too-large` medium (20 M opcodes / 2 GiB), `partial-parse` medium (joblib inline array data).
-- **PyTorch zip** (`cli/model-scan-zip.mjs`): central directory with ZIP64; every `*.pkl` entry, stored
-  (walked in place) or deflated (inflated up to 1 GiB).
-- **Keras** (`cli/model-scan-keras.mjs`): `.keras` `config.json`; HDF5 by a bounded byte search for
-  `{"class_name"` in the first 256 MB and a balanced-JSON parse (no HDF5 library). `lambda-code` critical,
-  `lambda-function` medium, `dangerous-import` critical, `custom-object` low, `lambda-layer` high (a Lambda
-  name with no parseable config), `no-config` low.
-- **TF SavedModel / ONNX** (`cli/model-scan-proto.mjs`): a protobuf walker that follows only the message
-  paths naming ops, domains and external-data locations. `tf-python-op` high, `tf-file-op` medium,
-  `custom-op-domain` medium, `runtime-contrib-domain` low, `external-data-escape` high. Heuristics.
-- **GGUF** (`cli/model-scan-gguf.mjs`, `cli/model-scan-template.mjs`): header and metadata per the GGUF spec
-  (v1-v3); chat templates get `jinja-python-internals` critical, `jinja-obfuscated-access` high,
-  `jinja-gadget-global` medium, `template-instructions` high, `template-url` medium, `hidden-text` high,
-  `obfuscated-text` medium; metadata gets `duplicate-key`, `bad-key`, `template-not-string`,
-  `unknown-version`, `malformed`. `namespace()` alone is not flagged.
-- **SafeTensors** (`cli/model-scan-safetensors.mjs`): header validation only (100 MB header cap, dtypes,
-  offsets, sizes, overlaps, `offset-gap` low). A valid header is clean by design.
-- **Caps** (`SCAN_LIMITS`): 64 GiB per file (over it: `unscanned`, `size-limit`, not hashed), 2000 files and
-  256 GiB per walk, depth 12, 200 000 directory entries. Symlinked directories are not followed.
-
-**Surfaces.**
-
-- `moorai-model-scan <path|dir> [--json] [--allow <sha256>] [--policy file.json]` (`cli/model-scan-cli.mjs`).
-  Exit 0 / 1 (unsafe or suspicious) / 2 (usage).
 - **Downloads** (`data/model-download.js`, `data/detectors-model-download.js`): detector `model-download`
-  → **#76** (stage prompt, Bash commands only, `notify`; it yields to `model-unsafe-load`). #76 was chosen over
-  #57 (AML.T0010, default `justify`, which would ask on every `ollama pull` and is about package installs) and
-  #80 (clone-and-run): a downloaded model is the unsafe artifact of AML.T0011.000, the scan's findings are
-  exactly that technique, and #76 already reports by default. No threat in the catalogue carries AML.T0018,
-  and none was added. The PreToolUse Bash branch only appends the target to `~/.moorai/model-scan-queue.json`
-  (`cli/model-scan-queue.mjs`); `maybeModelScan` on a later event spawns `moorai-hook.mjs modelscan` once an
-  entry is a minute old (at most once per 5 minutes), and the worker scans a target only after nothing in it
-  changed for a minute and no partial file (`*.incomplete`, `*-partial*`, `*.part`) remains.
-- **Posture** (`cli/model-scan-posture.mjs`, called from `inventoryPosture`): drains the queue and, with
-  `modelScan.inventory: "scan"`, scans `modelStoreDirs` (`cli/local-ai-inventory.mjs`: `OLLAMA_MODELS` or
-  `~/.ollama/models`, `/usr/share/ollama/.ollama/models` on Linux, `~/.lmstudio/models`,
-  `~/.cache/lm-studio/models`, the Hugging Face hub cache). Verdicts are remembered in
-  `~/.moorai/model-scan-state.json` keyed by a hash of path, size and mtime.
+  → **#76** (stage prompt, Bash commands only, `notify`; it yields to `model-unsafe-load`) on `ollama pull`,
+  `huggingface-cli download` / `hf download`, `git lfs pull`, a `git clone` from the Hugging Face hub and
+  `curl` / `wget` of a model file. #76 was chosen over #57 (AML.T0010, default `justify`, which would ask on
+  every `ollama pull` and is about package installs) and #80 (clone-and-run): a downloaded model is the unsafe
+  artifact of AML.T0011.000. The download is reported, not blocked, and its files are not inspected.
+- **What runs** is decided at load time by model provenance pinning, below.
 
-**Policy.** `modelScan: { inventory: "off" | "scan" (default off), downloads: "scan" | "off" (default scan),
-allowHashes: [sha256], maxGiBPerRun: number (default 32) }`.
-
-**What leaves the device.** Heartbeat `modelFiles: { inventory, downloads, stores, scanned, unsafe, suspicious,
-clean, allowed, unscanned, pending, pendingDownloads, byFormat, byClass }`. Alerts once per sha256:
-`threatId 76`, `reasonCode MODEL_FILE_UNSAFE | MODEL_FILE_SUSPICIOUS`, `stage "inventory"`, `tool
-"download:model-scan" | "inventory:model-scan"`, `modelFile: { format, verdict, severity, classes, sha256 }`.
-The memory is written after the posts, minus the alerts the console did not accept.
-
-**Limits.** Static only: an input-triggered backdoor, and trojaned or tampered weights, are not detectable this
-way (a replaced approved file is caught by model provenance pinning, below), and the dynamic half of #13 is not built. The TF and ONNX checks are heuristics (names, not behaviour).
-joblib files with inline numpy arrays are read up to the first array. HDF5 configs that are compressed or past
-256 MB are not seen. A cached verdict is not re-evaluated when the allow-list changes until the file changes.
-The console does not yet know the `modelFiles` field or the two reason codes. Tested on macOS only.
-
-**Cost** (dev Mac, synthetic 1 GiB GGUF): 1.03 s with the sha256, under 1 ms for the header and template
-parse alone. The hash dominates, so a store scan costs about one second per GiB the first time and nothing
-for an unchanged file afterwards.
-
-**Tests.** `test/model-scan.test.mjs`, `test/model-scan-posture.test.mjs` (fixtures in
-`test/model-scan-fixtures.mjs`, all synthetic).
+**Tests.** `test/model-download.test.mjs`.
 
 ## Model provenance pinning
 
-**Status: built and unit-tested (`test/model-pins.test.mjs`: policy, verdict, CLI, queue, store scan, the hook
-check by mode, and one load form end to end through the real hook with a signed policy from a loopback console
-stand-in). Tested on macOS only. The console does not yet know the reason code or the new fields.**
+**Status: built and unit-tested (`test/model-pins.test.mjs`: policy, approval, format sniff, background hashing,
+the hook check by mode, and one load form end to end through the real hook with a signed policy from a loopback
+console stand-in). Tested on macOS only. The console does not yet know the reason code or the new fields.**
 
 A pin proves which file runs, not that the file is free of a backdoor. A trojaned fine-tune that an
 administrator approves runs as approved; pinning stops a file the administrator never approved, and an approved
@@ -3455,20 +3319,22 @@ read. Neither key → `off`; `modelPins` alone → `report`; a mode outside the 
 `block` (`invalid`); `modelPins` not a list, or an entry without a 64-hex sha256 (a `sha256:` prefix and case
 are normalised), pins nothing (`invalid`). Warnings name the source and key, never the value.
 
-**Verdict** (`applyPins`). With pinning on, a scan record gets `pin: "pinned" | "not-approved" | "unverified"`
-(no sha256: over the 64 GiB cap, unreadable). A file that is not pinned and whose static verdict is `clean`,
-`allowed` or `unscanned` gets the verdict `not-approved`. `unsafe` and `suspicious` are never lowered or
-replaced. Pins are applied when the record is produced, not cached, so a pin change takes effect on the next run.
+**Approval** (`approvalOf`). With pinning on, a file's sha256 is `pinned` or `not-approved`; a file with no
+sha256 (over the 64 GiB cap, unreadable, or not hashed in time) is `unverified`.
 
-**Background scans** (`cli/model-scan-posture.mjs`). The download drain and the opt-in store scan apply pins to
-fresh and remembered records. The detached `modelscan` worker passes the verified policy's pin keys and the admin
-binding. A queue item of kind `pin-verify` (a load the hook could not hash in time) is hashed fresh, never taken
-from the remembered verdict. Every fresh sha256 is written to the hash cache. Heartbeat `modelFiles` adds
-`not-approved`, `pinMode`, `pinSource`, `pinPolicyInvalid` when pinning is on. A not-approved file (no worse than
-clean) raises one alert per sha256: `threatId 76`, `reasonCode MODEL_NOT_APPROVED`, `stage "inventory"`,
-`tool "download:model-scan" | "inventory:model-scan" | "load:model-scan"`, `modelFile: { format, verdict,
-sizeClass, pinned: false, verified, hashPrefix (12 hex), mode, source }`. `MODEL_FILE_UNSAFE` /
-`MODEL_FILE_SUSPICIOUS` alerts add `pinned: true | false`.
+**Model files** (`cli/model-files.mjs`). Which files under a path are model files (by extension, or for an
+extension-less blob by its first bytes: GGUF, zip, pickle, SafeTensors or HDF5), the format of each from its
+header (no parse of the contents), and its sha256. Walk caps (`FILE_LIMITS`): 64 GiB per file, 2000 files and
+256 GiB per walk, depth 12, 200 000 directory entries; symlinked directories are not followed.
+
+**Background hashing** (`cli/model-pins-queue.mjs`, `cli/model-pins-verify.mjs`). A load the hook could not hash
+in time is queued (`~/.moorai/model-pin-queue.json`, 0600, 50 entries, 24 h). Any later hook event spawns the
+detached `moorai-hook.mjs modelpins` worker (at most once per 5 minutes, enrolled devices only), and the daily
+posture run (`inventoryPosture`) drains whatever is left; both pass the verified policy's pin keys and the admin
+binding. Each queued file is hashed fresh (32 GiB per run; the rest waits), the sha256 is written to the hash
+cache, and a file that is not pinned raises one alert per sha256: `threatId 76`, `reasonCode MODEL_NOT_APPROVED`,
+`stage "inventory"`, `tool "load:model-pins"`, `modelFile: { format, verdict: "not-approved", sizeClass,
+pinned: false, verified: true, hashPrefix (12 hex), mode, source }`. Pinning off drops the queue.
 
 **Load check** (`cli/model-pins-targets.mjs`, `cli/model-pins-hook.mjs`; one call site in the PreToolUse Bash
 branch of `cli/moorai-hook.mjs`, run only when the mode is not `off`). Load forms, reusing the #76 recognisers
@@ -3504,8 +3370,8 @@ over the budget, 0.8 ms. Lazy import of the check module when pinning is on: 8 m
 unpinned file (the same limit as every user-scope file the hook reads; moorai-guardd is the fix). A changed file
 is caught by its ctime, which an unprivileged process cannot set back. Not checked: a model loaded by a script
 file, a notebook or a server started outside the agent; a hub id from Python; a model fetched and loaded inside
-one Python call. Under `block`, a file over the budget is denied until the background scan has hashed it (about
-a minute after the first attempt on an enrolled device).
+one Python call. Under `block`, a file over the budget is denied until the background hashing has hashed it (on
+the next hook event of an enrolled device, at most 5 minutes apart, or on the daily posture run).
 
 **Tests.** `test/model-pins.test.mjs`.
 
@@ -3544,15 +3410,13 @@ the rest of the branch, never lowering it. Alert: `threatId 57`, category `Known
 `report`; an action outside the three → `block`. Judged for npm and PyPI launches (`serverIdentity`, the same
 pinning rule as the reputation's `unpinned-version`): `unpinned-version`; `version-not-approved` (a pin for the
 package and another or no version, or `requirePins` and no pin); `critical-check` (a reputation reason in
-`CRITICAL_CODES`: `pkg-known-malicious`, `mcp-typosquat`, `pkg-typosquat`, `repo-mismatch`, `name-not-published`,
-`catalogue-name-not-published`, `catalogue-do-not-install`, `integrity-mismatch`, `pkg-install-script-remote`,
-`tool-poisoning`, `tool-hidden-content`); `known-bad-release` (decided by `knownBadPackages.action`, default block);
+`CRITICAL_CODES`: `pkg-known-malicious`, `mcp-typosquat`, `pkg-typosquat`, `tool-poisoning`,
+`tool-hidden-content`); `known-bad-release` (decided by `knownBadPackages.action`, default block);
 `version-changed` (the reputation cache saw another version: reported, never held, because the cache is
 user-writable). Hook: after the reputation gate in the `mcp__` branch; block denies there, ask is merged with the
-gate's verdict before the fail-closed floor; offline reputation codes only. Guard: judged from the wrapped launch
-after the reputation gate at `tools/call`; block writes an `isError` result and the server never receives the call;
-ask forwards and records (no prompt in a desktop host); the reputation's registry codes count when
-`mcpReputation.lookup` is on. Alert: `threatId 57`, category `MCP: server package supply chain` (report) or `MCP:
+gate's verdict before the fail-closed floor. Guard: judged from the wrapped launch after the reputation gate at
+`tools/call`; block writes an `isError` result and the server never receives the call; ask forwards and records
+(no prompt in a desktop host). Alert: `threatId 57`, category `MCP: server package supply chain` (report) or `MCP:
 server package held by policy` (ask / block), `packageSignals`, `criticalCodes`, `reasonCode
 MCP_PACKAGE_POLICY`, the server label and a keyed hash of the server identity; posted on first sight or a version
 change (the guard also once per distinct hold). Never the package name, version, path, argument or env.
@@ -3563,8 +3427,8 @@ loads after `cli/mcp-reputation.mjs`, which the branch already loads).
 
 **Limits.** An unpinned install, a range or a dist-tag of a listed package is not matched, nor a requirements
 file, a lockfile install (`npm ci`, `uv sync`), a transitive dependency, or what an install script downloads. The
-hook's critical checks are the offline ones; `repo-mismatch`, `name-not-published` and integrity need the guard's
-opt-in lookup. Docker and remote MCP servers are not judged by this policy. Only the Claude Code hook and the MCP
+tool-metadata codes reach the hook only once the guard has seen the server's `tools/list` (they share the
+reputation cache). Docker and remote MCP servers are not judged by this policy. Only the Claude Code hook and the MCP
 stdio guard run these checks; the HTTP MCP gateway, the model proxy and the Agent SDK do not.
 
 **Tests.** `test/known-bad-packages.test.mjs` (reader, list, policy, judgement, content-free alerts),
@@ -4570,7 +4434,7 @@ walk (`cli/mask.mjs`) and `moorai-explain` use `_runs` with the call's ctx.
   embedded scripts. `moorai-serve` `/v1/scan` accepts `ctx.scope` from the caller.
 
 Everything else (Write / Edit content, WebFetch URL and prompt, Task prompt, MCP arguments, system messages,
-reply text, index scans, `moorai-scan`, MCP package checks) names no kind, so no scoped detector runs there.
+reply text, index scans) names no kind, so no scoped detector runs there.
 Agents before v1.44.0 ignore `scope` and run the detector by its `stage`. Tests:
 `test/detector-pack-scope.test.mjs` (the real hook process for each kind, the SDK, the model proxy checker,
 the Inference hooks evaluator, replay, `moorai-serve`, the masks).
@@ -5011,75 +4875,6 @@ version into `docs/conformance/`.
   (not installed; the cases send each API's documented request shape over HTTP); a real remote MCP server
   in the gateway case; the amd64 image; Windows and Linux; no nightly schedule (the tier is not in CI).
 
-## Signed MCP server and skill catalogue (`cli/mcp-catalogue.mjs`)
-
-- **Format.** `data/mcp-catalogue.js`: `{ catalogue: "moorai-mcp-catalogue", v: 1, seq, issuedAt, expiresAt,
-  publisher, entries[], sig }`. An entry is `{ kind: mcp-server|skill, ecosystem: npm|pypi|docker|remote|skill,
-  name, status: listed|do-not-install, source: official-registry|reference-servers|vendor|community|advisory,
-  repository?, license?, registryName?, advisories?, reputation: {score, band, reasons}, versions: [{ version,
-  verdict: no-findings|caution|review|do-not-install|not-scanned, reasons?, sha256?, treeSha256?, scannedAt?,
-  engine? }] }`, versions newest first. There is no "safe" or "clean" verdict.
-- **Signature.** ed25519 over `moorai-mcp-catalogue|v1|<seq>|<issuedAt>|<sha256 of canonicalJson(everything but
-  sig)>`; `sig = { v: 1, alg: "ed25519", keyId (base64 SPKI DER), sig }`. `verifyCatalogue` returns `ok`,
-  `no-anchor`, `unsigned`, `malformed`, `untrusted` or `expired`. `expiresAt` is mandatory and must be later
-  than `issuedAt` (a catalogue without it is `malformed`); it is covered by the digest, so it cannot be
-  extended without breaking the signature. The generator sets it (`--expires-days`, default 90).
-- **Trust.** Keys from the signed policy's top-level `mcpCatalogue.publicKeys`, `MOORAI_CATALOGUE_PUBKEY`,
-  root-owned `/etc/moorai/catalogue.pub`, and `data/mcp-catalogue-keys.js` (empty: the publisher key is
-  generated and published by the owner). No key means the catalogue is not used (unlike a policy, which is
-  "unanchored"): nothing depends on it, so accepting an unverifiable one buys nothing.
-- **Fetch and cache.** Policy `mcpCatalogue: { url, publicKeys, enabled }`. The MCP stdio guard and the HTTP
-  gateway pass it to `assessServer`, which fetches an https (or loopback http) URL with one bare GET, at most
-  once in 24 h, `redirect: "error"`, 5 s timeout, 16 MB cap; `MOORAI_OFFLINE=1` serves the cache. The verified
-  file is cached in `~/.moorai/mcp-catalogue.json` and re-verified on every read (it is in the user's writable
-  state). Nothing in that file decides freshness on its own: the cache is fresh only when its `url` matches,
-  its `fetchedAt` is at most 5 minutes in the future and under 24 h old. `~/.moorai/mcp-catalogue.seq.json` holds the highest `seq` accepted per publisher keyId (raised on
-  every accepted fetch and every verified read). A cached catalogue below it reads `rollback-refused` (no
-  catalogue, so the next refresh fetches), and a fetched catalogue below it or below the verified cache is
-  refused (`refresh: "rollback-refused"`). The mark is in the same writable directory: a local user who
-  rewrites both files can hold an older signed catalogue until the next refresh, at most 24 h.
-  A catalogue past its signed `expiresAt` is refused at the device clock, cached or fetched: `readCatalogue`
-  reads `expired` with no catalogue (so every refresh fetches), a fetched expired catalogue is not cached
-  (`refresh: "expired"`), reputation evidence names `catalogue-expired`, and `moorai-mcp-catalogue verify` and
-  `status` report `expired`. An old signed catalogue therefore cannot be replayed past its expiry for its
-  positive verdicts. Its deny side does not fail open: the cached copy that last verified (and is not below
-  the seq mark) keeps its `do-not-install` entries and its negative per-version verdicts (`do-not-install`,
-  `review`, `caution`; an advisory entry is kept through either), returned as `expiredDeny`, and MCP
-  reputation still applies them, with `catalogue-expired` as the only catalogue evidence (no
-  `catalogue-verified`, no `catalogue-scanned-no-findings`). Withholding a refresh therefore cannot clear a
-  denylist; until a current catalogue arrives the device has its no-catalogue verdicts plus those deny
-  signals.
-- **Tool-stage re-score.** The stdio guard and the gateway pass the same `mcpCatalogue` to `addToolSignals`,
-  so a re-score after `tools/list` keeps the catalogue verdict (before, it read the cache with no policy
-  keys, and a server whose only anchor was the policy dropped `catalogue-do-not-install` on re-score).
-  Tested end to end through the stdio guard (`test/mcp-catalogue-wiring.test.mjs`). The gateway's servers are
-  remote: `catalogueSignals` matches npm and PyPI only, so for the gateway the pass-through changes evidence,
-  not the score, and no test observes it.
-- **Reputation.** `catalogueSignals`: a name-level `do-not-install` adds `catalogue-do-not-install` to any
-  version; a version's `do-not-install` / `review` / `caution` adds `catalogue-do-not-install` (70) /
-  `catalogue-review` (20) / `catalogue-caution` (5); `no-findings`, `not-scanned`, an unlisted version and an
-  unresolved version are evidence only (`catalogue-scanned-no-findings`, `catalogue-listed-not-scanned`,
-  `catalogue-other-version`, `catalogue-listed`). Evidence also names `catalogue-verified`, or
-  `catalogue-<status>` for a cached catalogue that does not verify. A catalogue can only add risk.
-- **Hook path.** `hookReputation(label, { catalogue })` takes the top-level `mcpCatalogue` object, and
-  `cli/moorai-hook.mjs` passes the policy's `mcpCatalogue`, so a cached catalogue signed by a key the policy
-  anchors verifies in the hook too (tested end to end, `test/mcp-catalogue-hook.test.mjs`). The hook never
-  fetches the catalogue; it reads the cached copy only. With no `mcpCatalogue` in the policy the hook uses a
-  cached catalogue verified by the environment, root-owned or built-in keys.
-- **Skills.** `skillTreeDigest(dir)` (sha256 over sorted `relative path NUL sha256(file)` rows, symlinks and
-  `.git` / `node_modules` skipped) and `catalogueSkillStatus(cat, name, digest)` →
-  `listed-match | digest-mismatch | listed | do-not-install | unknown`. Not yet wired into the AIBOM.
-- **Generator.** `scripts/mcp-catalogue-build.mjs --source --key --out [--seq] [--issued] [--expires-days 90]
-  [--scan <npm|pypi>:<name>@<version>=<dir>] [--format moorai|mcp-registry] [--include-not-scanned]`. `--scan`
-  runs `scanPackageFiles` + `packageHeuristics` over a local copy: any block tier → `do-not-install`, justify →
-  `review`, notify → `caution`, none → `no-findings`. Reputation fields come from `nameFindings`,
-  `classifyMcpName`, the name status and the newest version's verdict, scored by `data/mcp-reputation.js`.
-  `--format mcp-registry` writes a map of v0.1 registry routes (`/v0.1/servers`,
-  `/v0.1/servers/<name>/versions/latest|<version>`) for listed npm/PyPI versions whose verdict is
-  `no-findings` or `caution`, with `_meta["dev.moorai/catalogue"]`; serving it needs a router with CORS.
-- **CLI.** `moorai-mcp-catalogue verify <file> [--pubkey]` (exit 0 only when the signature verifies) and
-  `status` (the cached copy); JSON, counts only.
-
 ## Installed IDE-extension scanning (`cli/ide-extensions.mjs`)
 
 - **Roots.** `~/.vscode`, `~/.vscode-insiders`, `~/.vscode-server`, `~/.vscode-oss` and `~/.vscodium`
@@ -5089,7 +4884,7 @@ version into `docs/conformance/`.
 - **Identity.** VS Code family: `publisher.name` and `version` from the extension's `package.json` (folder name
   as fallback); install source from `extensions.json` `metadata.source`. JetBrains: `<id>` (or `<name>`) and
   `<version>` from `META-INF/plugin.xml` inside the plugin's `lib/*.jar` (or a single-jar plugin), read with
-  the model scanner's zip reader; folder name as fallback.
+  the built-in zip reader (`cli/zip-reader.mjs`); folder name as fallback.
 - **Checks (VS Code family).** `ide-ext-known-malicious` (critical): exact id + version in
   `data/ide-extension-advisories.js` (OSV MAL-2025-191157 to 191170, CVE-2025-8217).
   `ide-ext-invisible-code` (high): a `.js`/`.cjs`/`.mjs` file with a run of >= 16 code points in
@@ -5413,7 +5208,7 @@ and after), [`cli/oversight-shell.mjs`](../cli/oversight-shell.mjs) (Bash / Powe
   env`, `heroku config:set`, `fly secrets set`, `SetEnvironmentVariable`) that turns monitoring, audit logging or
   tracing off, or a monitoring sink emptied; a policy-protected path or key touched.
 - **Path handling.** Docs, fixtures and examples are never judged (only protected surfaces are). Test files
-  (`cli/mcp-package/paths.mjs` `notRuntimeReason` "test-code", plus `conftest.py`, `*_test.go`, `.env.test`, …)
+  (`cli/repo-paths.mjs` `notRuntimeReason` "test-code", plus `conftest.py`, `*_test.go`, `.env.test`, …)
   get only the test signal. Repository tooling (`.github`, `.gitlab`, …) and UI component files (`.tsx`, `.vue`,
   `.html`, …) are not judged. A new file (nothing before) gets only the protected-surface check. The current file
   is read up to 1 MiB; an Edit whose `old_string` is not in it, or of a file over 1 MiB, is judged on the snippets.
@@ -5890,8 +5685,7 @@ in CI.
 
 ## Coverage & blind spots
 
-- **Supply chain (F16, F19, F20).** The MCP catalogue has no published publisher key or hosted feed yet, and
-  its seed lists 12 names with no MoorAI scan behind any listed version. IDE-extension checks other than
+- **Supply chain (F16, F19, F20).** IDE-extension checks other than
   inventory and AI classification cover the VS Code family only; the known-bad list is ids and versions from
   public advisories, with no file digests; invisible-code detection is one technique, not a malware scan.
   Browser Guard is not in either store yet; a store build reports only after the user grants the console

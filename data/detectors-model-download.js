@@ -1,9 +1,9 @@
 // AI model downloads (#76 Unsafe AI model loading, ATLAS AML.T0011.000 Unsafe AI Artifacts): an agent's
 // command that fetches model weights (ollama pull, huggingface-cli / hf download, git lfs pull, a git
 // clone from the Hugging Face hub, curl / wget of a .pt .bin .ckpt .pkl .gguf .safetensors .onnx .h5
-// .keras file). Report-only: #76 resolves to "notify" unless a policy raises it. The finding is the
-// hand-off to the static model scanner: the hook queues the download target and a detached worker scans
-// the files once the download settles (cli/model-scan-queue.mjs). Nothing is scanned on PreToolUse.
+// .keras file). Report-only: #76 resolves to "notify" unless a policy raises it. The download is
+// reported, not blocked, and the downloaded files are not inspected: what runs is decided at load time
+// by model provenance pinning (cli/model-pins-hook.mjs), when the administrator turns it on.
 //
 // It YIELDS to model-unsafe-load, the older detector on the same threat: the engine keeps one finding per
 // threat, so this fires only where model-unsafe-load is silent and never relabels a load finding.

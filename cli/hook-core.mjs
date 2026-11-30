@@ -101,7 +101,7 @@ export const BUILTIN_DEFAULT_ACTIONS = {
 // rewrite the payload (the hook's PreToolUse updatedInput / PostToolUse updatedToolOutput) can honour
 // it, and only for a data-tier threat, which is the only kind that names a removable span. So "mask" is
 // returned solely to a caller that passes { mask: true }, for a maskable threat. Every other caller —
-// the MCP proxy, the guard, scan-core, the backtest, a hook branch that cannot rewrite — gets the
+// the MCP proxy, the guard, the backtest, a hook branch that cannot rewrite — gets the
 // FALLBACK and never sees the word: policy.maskFallback when it is notify/justify/block, otherwise the
 // resolution continued as if the mask entry were absent (tier → built-in → approval → notify). A policy
 // that never says "mask" resolves exactly as before, capability or not.

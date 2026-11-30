@@ -1164,13 +1164,12 @@
       ],
       "evidence": [
         "reputation",
-        "repo-link",
         "det-pkg-install",
         "det-typosquat",
         "pkg-known-bad",
         "mcp-package-policy"
       ],
-      "limit": "MCP server packages scored at first launch (provenance, repository link, known-malicious and typosquat names) and install commands judged; whether a component is up to date is not checked"
+      "limit": "MCP server packages scored at first launch from local evidence (known-malicious and typosquat names, pinning, tool metadata) and install commands judged; provenance and the repository link are not checked, nor whether a component is up to date"
     },
     {
       "id": "develop/third-party-components/2",

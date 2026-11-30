@@ -2,10 +2,9 @@
 // check in data/mcp-reputation.js. data/popular-packages.js covers general-purpose libraries; an attacker
 // squatting an MCP server copies an MCP server name, which that list does not hold.
 //
-// Source: the SkillTriage public catalogue seed (skilltriage/data/catalog-seed.json: the official MCP
-// Registry (CC0), modelcontextprotocol/servers, MIT/CC0 community lists, npm, and the mcpizy.com
-// directory), every kind "mcp" entry with an npm or PyPI package, lower-cased and de-duplicated. Package
-// names only: 238 npm + 87 PyPI.
+// Source: the official MCP Registry (CC0), modelcontextprotocol/servers, MIT/CC0 community lists, npm, and
+// the mcpizy.com directory: every MCP server entry with an npm or PyPI package, lower-cased and
+// de-duplicated. Package names only: 238 npm + 87 PyPI.
 
 export const POPULAR_MCP_SERVERS = {
   npm: [

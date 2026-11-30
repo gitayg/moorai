@@ -1,6 +1,6 @@
 // MCP server package policy: hold a registry MCP server (an npm or PyPI package launched by npx / uvx /
-// pipx …) whose launch is unpinned, whose version is not the one the org approved, whose package fails a
-// critical pre-install check, or whose release is on the known-bad list. Judged where the server is known:
+// pipx …) whose launch is unpinned, whose version is not the one the org approved, whose reputation carries
+// a critical code, or whose release is on the known-bad list. Judged where the server is known:
 // the Claude Code hook (mcp__<label>__* calls, the label resolved to its launch config) and the MCP guard
 // (the launch command it wraps). Enforcement lands on tools/call, as every other MCP gate.
 //
@@ -19,11 +19,9 @@
 //                         whatever the registry serves at launch runs.
 //   version-not-approved  the policy pins this package and the launch names another version or none; with
 //                         requirePins, any registry server the policy does not pin.
-//   critical-check        a code that fails a moorai-mcp-check check (CRITICAL_CODES): a documented malicious
-//                         or typosquatted name, a name not on the registry, a repository that publishes another
-//                         package, a remote install script, poisoned tool metadata, SkillTriage DO-NOT-INSTALL,
-//                         an integrity mismatch. The hook has the offline codes only (names, the installed npx
-//                         copy); the guard adds the registry lookup's when mcpReputation.lookup opts in.
+//   critical-check        a critical reputation code (CRITICAL_CODES): a documented malicious or typosquatted
+//                         name (the hook and the guard), or poisoned / hidden tool metadata on the server's own
+//                         tools/list (the guard and the gateway, which see it).
 //   version-changed       the reputation cache saw another version of this server before. REPORT ONLY: the
 //                         cache is user-writable, and user-writable state never decides a hold. To hold a
 //                         changed version, pin the approved one.
@@ -42,10 +40,8 @@ export const MCP_PACKAGE_HELD_CATEGORY = "MCP: server package held by policy";
 // package is its documented example).
 export const MCP_PACKAGE_THREAT = 57;
 export const MCP_PACKAGE_REASON = "MCP_PACKAGE_POLICY";
-// The reputation codes that fail a moorai-mcp-check check (cli/mcp-package/check-items.mjs: publisher,
-// install-scripts and tools fail on these), plus the catalogue / integrity codes that are a block on their own.
-export const CRITICAL_CODES = Object.freeze(["pkg-known-malicious", "mcp-typosquat", "pkg-typosquat", "repo-mismatch", "name-not-published",
-  "catalogue-name-not-published", "catalogue-do-not-install", "integrity-mismatch", "pkg-install-script-remote", "tool-poisoning", "tool-hidden-content"]);
+// The reputation codes that hold a launch on their own: the name classifiers and the tool-metadata detectors.
+export const CRITICAL_CODES = Object.freeze(["pkg-known-malicious", "mcp-typosquat", "pkg-typosquat", "tool-poisoning", "tool-hidden-content"]);
 
 const own = (o, k) => o !== null && typeof o === "object" && !Array.isArray(o) && Object.prototype.hasOwnProperty.call(o, k);
 const RANK = { allow: 1, ask: 2, deny: 3 };

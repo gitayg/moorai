@@ -461,9 +461,9 @@ path, org, tag or digest; at most 2 s and 5000 directory entries in all):
   heretic. Name-based only: it does not prove or disprove a backdoor, and a renamed model is not caught.
 
 For each MCP server it also reports a first-seen REPUTATION (score 0-100, band good/fair/poor/bad,
-and category codes such as mcp-typosquat or pkg-install-script-remote), scored OFFLINE from the
-package name (popular MCP server + library lists) and the copy npx already installed under
-~/.npm/_npx. The result is cached in ~/.moorai/mcp-reputation.json, keyed by server + version.
+and category codes such as mcp-typosquat or unpinned-version), scored OFFLINE from the launch
+config: the package name (popular MCP server + library lists), pinning and the launch kind. The
+result is cached in ~/.moorai/mcp-reputation.json, keyed by server + version.
 
 For each MCP server it infers capability scope (network / filesystem / credential)
 from the launch command, its args, and environment-variable NAMES only — it never

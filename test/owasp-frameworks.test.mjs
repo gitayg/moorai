@@ -166,7 +166,7 @@ const MCP = [
   [50, "MCP03", "hidden characters in MCP tool metadata only", "mcp-hidden-canary at the tool stage"],
   [60, "MCP03", "description and schema text only", "mcp-tool-poisoning, mcp-tool-poisoning-i18n and mcp-tool-cred-path on tools/list"],
   [54, "MCP05", "reverse-shell / remote-exec payloads, and shell-command injection in MCP tool arguments", "exec-reverse-shell and mcp-arg-command-injection, which the MCP gateway runs on tools/call arguments"],
-  [57, "MCP04", "MCP server launches held when unpinned, off the org's pinned version or failing a critical pre-install check (mcpPackagePolicy), and known-compromised releases denied at install and at MCP launch; exact versions only, no transitive dependencies, no signature verification", "mcpPackagePolicy (cli/mcp-package-policy.mjs) at MCP server launch in the hook and the stdio guard, and the known-compromised list at install and launch"],
+  [57, "MCP04", "MCP server launches held when unpinned, off the org's pinned version or carrying a critical reputation code (mcpPackagePolicy), and known-compromised releases denied at install and at MCP launch; exact versions only, no transitive dependencies, no signature verification", "mcpPackagePolicy (cli/mcp-package-policy.mjs) at MCP server launch in the hook and the stdio guard, and the known-compromised list at install and launch"],
   [57, "MCP05", "remote scripts piped to a shell and installs from untrusted sources", "fetch-then-exec and pkg-install-untrusted"],
   [3, "MCP06", null, "override phrasing in MCP tool results and fetched content at the file stage"],
   [40, "MCP06", null, "imperatives in tool output, files and index content"],

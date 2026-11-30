@@ -7,7 +7,7 @@
 // A console alert raised while the gateway handles a request that carries Mcp-Session-Id (the
 // 2025-03-26 .. 2025-11-25 transport) also carries `session`: the keyed hash of that id (withSession).
 // A request without one (initialize, the 2026-07-28 transport) and work outside any request (the
-// reputation lookup, the usage flush) send no `session`.
+// reputation assessment, the usage flush) send no `session`.
 // Every alert raised while the gateway handles a request, its upstream response included, carries that
 // request's span (withTrace, ../model-proxy/trace-w3c.mjs): traceId, spanId and parentSpanId — the trace
 // the request carried in its traceparent header, or a new one. Hex only.

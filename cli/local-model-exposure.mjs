@@ -20,7 +20,7 @@
 //   alert       LOCAL_MODEL_EXPOSED (Medium) for a server with viaProxy false, unless the signed policy says
 //               localModelExposure "off". Once per change: the set of exposed runtime|port|bind is kept
 //               and only an entry not in the previous scan's set alerts. threatId 89 (data/threats.json,
-//               "Local model server reachable without MoorAI"), the way model-scan alerts carry #76.
+//               "Local model server reachable without MoorAI"), the way model-pin alerts carry #76.
 // Content-free: runtime id, port, bind class, a boolean. Never an address, a pid, a path or a model name.
 import { connect as netConnect } from "node:net";
 import { LOCAL_AI_RUNTIMES, matches, bindClass } from "./local-ai-inventory.mjs";

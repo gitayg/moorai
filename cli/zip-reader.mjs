@@ -1,9 +1,8 @@
-// Minimal ZIP reader for the model scanner: the central directory (ZIP64 included, which PyTorch
-// writes for large checkpoints) and one entry's bytes, stored or deflated, with an output cap. Enough
-// for a PyTorch archive (<name>/data.pkl, stored) and a .keras archive (config.json, deflated).
-// Nothing is extracted to disk. Layout: PKWARE APPNOTE.TXT sections 4.3.6-4.3.16 and 4.5.3.
+// Minimal ZIP reader: the central directory (ZIP64 included) and one entry's bytes, stored or deflated,
+// with an output cap. Used by the quarantined reader's OOXML extraction (cli/quarantine-extract.mjs) and
+// the IDE extension inventory (cli/ide-extensions.mjs, .vsix). Nothing is extracted to disk. Layout: PKWARE APPNOTE.TXT sections 4.3.6-4.3.16 and 4.5.3.
 import { inflateRawSync } from "node:zlib";
-import { Cursor, ScanMalformed, ScanTruncated } from "./model-scan-bytes.mjs";
+import { Cursor, ScanMalformed, ScanTruncated } from "./byte-source.mjs";
 
 const EOCD = 0x06054b50, EOCD64 = 0x06064b50, EOCD64_LOC = 0x07064b50, CDH = 0x02014b50, LFH = 0x04034b50;
 export const ZIP_LIMITS = Object.freeze({ maxEntries: 100_000, maxCommentScan: 65_557 });

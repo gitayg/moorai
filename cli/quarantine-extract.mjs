@@ -1,8 +1,8 @@
 // Text extraction for the quarantined reader (cli/quarantine-reader.mjs). No dependencies:
 //   plain text (txt, md, csv, json, logs, any file that sniffs as UTF-8 text)  read directly
 //   html / htm / xhtml                                                         tags, scripts and styles stripped
-//   docx / xlsx / pptx                                                         the OOXML parts read with the model
-//                                                                              scanner's ZIP reader (cli/model-scan-zip.mjs)
+//   docx / xlsx / pptx                                                         the OOXML parts read with the built-in
+//                                                                              ZIP reader (cli/zip-reader.mjs)
 //   pdf                                                                        pdftotext, when installed
 //   doc / rtf / odt (macOS)                                                    /usr/bin/textutil -convert txt -stdout
 // Anything else, or a file a converter cannot read, is "unsupported" and is never summarised.
@@ -10,8 +10,8 @@
 import { openSync, readSync, closeSync, fstatSync, existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { extname } from "node:path";
-import { zipEntries, readEntry, looksLikeZip } from "./model-scan-zip.mjs";
-import { FileSource } from "./model-scan-bytes.mjs";
+import { zipEntries, readEntry, looksLikeZip } from "./zip-reader.mjs";
+import { FileSource } from "./byte-source.mjs";
 
 export const EXTRACT_CAP = 200 * 1024;
 const ENTRY_MAX = 16 * 1024 * 1024;

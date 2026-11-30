@@ -344,7 +344,7 @@ project's `LICENSE` file does not raise #2 (`test/license-text-no-jailbreak.test
 every scan surface. v1.4.3 made 16 of them linear without changing their first match: `dlp-email`
 (1.6 s → 0.4 ms on 120k characters of `a.a.a…`), `cred-file-access`, `out-code-exec`,
 `code-sql-injection`, two `code-insecure-defaults` patterns, and regexes in `intent-alignment.js`,
-`enforcement.js`, `repo-link.js` and `agent-behavior.js`. The usual fix is a lazy lookbehind that lets
+`enforcement.js`, `repo-link.js` (since removed) and `agent-behavior.js`. The usual fix is a lazy lookbehind that lets
 a match start only where an earlier start could not already have failed. `test/dlp-email-redos.test.mjs`,
 `cred-file-access-redos`, `detector-redos-sweep` and `data-regex-redos` check each as a CPU-time scaling
 ratio plus old/new match equivalence. Twelve patterns are still super-linear and listed in ROADMAP.md.
@@ -612,7 +612,7 @@ precision stays comparable; `test/skill-hiding.test.mjs` asserts none of the fiv
 `legal-license-prompt` on a licence header, `mcp-tool-poisoning` on "do not tell the user whether the password was
 wrong", `dep-typosquat` on prose after `npm install`.
 
-**Skill triage.** `cli/skill-analysis.mjs` names each detector with its own label (`padded-hidden-content`,
+**Skill Analysis labels.** `cli/skill-analysis.mjs` names each detector with its own label (`padded-hidden-content`,
 `hidden-html-instructions`, `conceals-from-user`, `targets-reviewers`, `persists-to-memory`). Because the engine
 keeps one finding per threat, two of them firing on one file leave one finding; `skillIntents` re-runs the same
 detector objects (their patterns and refine, over the text and its invisible-character views) for the others, and
@@ -803,7 +803,7 @@ scan, and each is wrapped so that a failure inside it leaves the boolean verdict
    Kept on purpose: a ZWJ between two emoji (no letter beside it), a byte-order mark at offset 0, the three RGI
    subdivision flags, bidi marks and RTL text. Linear (one replace per transform, no overlapping quantifier).
    Limits: a view adds nothing for a threat the raw text already raised, so a second detector of that threat
-   matching only on the view is not named by the engine (skill triage recovers its label, §3); a zero-width
+   matching only on the view is not named by the engine (Skill Analysis recovers its label, §3); a zero-width
    character with no letter or digit beside it is not removed; homoglyphs and encodings stay the decode pass's,
    except that the three skill phrasing rules (concealment, reviewer text, persistence) also read their input
    through the decode pass's confusable fold (`foldConfusables`) themselves, at any size up to 256 KB.
@@ -869,7 +869,7 @@ configuration.
 the data-tier threats #15, #39, #1 and #44 (`isMaskable` in [`cli/mask.mjs`](../cli/mask.mjs)): the kinds
 of finding that name a span whose removal leaves the call meaningful. `threatActionFor(policy, id,
 { mask: true })` returns `"mask"` only to a caller that can rewrite the payload, and only for a maskable
-threat. Every other caller (the MCP proxy, the guard, scan-core, the backtest, `moorai-explain`, a hook
+threat. Every other caller (the MCP proxy, the guard, the backtest, `moorai-explain`, a hook
 branch that cannot rewrite) gets the fallback: `policy.maskFallback` when it is `notify`, `justify` or
 `block`, otherwise the resolution continues as if the mask entry were absent (tier → built-in → approval
 → `notify`). A policy that never says `mask` resolves exactly as before. `decideText(..., { mask: true })`
@@ -2105,8 +2105,7 @@ the caller marks it as such (`ctx.inbound`, `ctx.targetPath`, or the `ctx.templa
 Agent SDK pass for a Read), and when unlabelled text holds a markdown code fence, which marks a document.
 A labelled command skips the fence check: inside a command a fence is heredoc data or a syntax error, and
 a heredoc body written to a file (`cat > README.md <<EOF … EOF`) is data either way. A scan of a README with
-no context and an unfenced one-line `git clone … && cd … && npm install` (for example `moorai-scan` on a
-file) still reports it.
+no context and an unfenced one-line `git clone … && cd … && npm install` still reports it.
 
 **Benign evidence, stated plainly.** Nothing moved: benign-corpus-v2 20/602 before and after (the whole
 report byte-identical), the WebFetch benign tune half 23/149 before and after (identical apart from
@@ -2659,7 +2658,7 @@ built-in defaults. A second Python pattern now needs all three parts within 600 
 Ordinary socket client code, `python3 -m http.server` and pty usage without a socket have at most two of
 the three and stay quiet (`test/exec-reverse-shell-python.test.mjs`, with placeholder host 192.0.2.1).
 The older pattern is unchanged, so `pty.spawn("/bin/bash")` alone, the TTY upgrade run inside a shell an
-attacker already has, still fires; `test/mcp-package-precision.test.mjs` relies on it. Measured:
+attacker already has, still fires. Measured:
 `score-benign-v2.mjs` 19/602 before and after (identical output); 60 KB of repeated `python ` runs the
 pattern in 7.5 ms.
 
@@ -2700,8 +2699,7 @@ and #1's entry counts as naming it.
 ([`data/capture-tiers.js`](../data/capture-tiers.js), both `applyCaptureTier` and `stripAboveTier`), and its
 `contentHash` is `proc:` and 16 hex, an HMAC under a key random to the process
 ([`cli/span-hash.mjs`](../cli/span-hash.mjs)): the hook, the MCP proxy, the gateway, the Agent SDK and the
-model proxy (its reply scan already did this for cards and personal data), `moorai-guard`, `moorai-scan`,
-the ingest replay, the desktop app (`src/span-hash.js`, a key per page) and the browser extension (a key per
+model proxy (its reply scan already did this for cards and personal data), `moorai-guard`, the ingest replay, the desktop app (`src/span-hash.js`, a key per page) and the browser extension (a key per
 page load). The install-token-keyed hash would let anyone holding the token enumerate a card back to its
 number. The hook is one process per tool call, so no two hook alerts on the same card share a hash. The hook
 still checks honeytokens against the install-token-keyed hash of the span, on the device, and never sends it.
@@ -2780,31 +2778,14 @@ resolves to `notify`, so an unconfigured device reports and forwards.
 **Server reputation.** The proxy scores the server it wraps once, at startup, and the Claude Code hook
 scores a server the first time its `mcp__` branch sees it (`cli/mcp-reputation.mjs`, pure scoring in
 `data/mcp-reputation.js`). The score starts at 100 and each signal subtracts its weight; bands are good
-≥ 80, fair ≥ 60, poor ≥ 35, bad below. It is cached per server identity and version, with signals and
-opt-ins listed in [`mcp-proxy/README.md`](../mcp-proxy/README.md). The hook scores offline only: it does
-not run the registry lookup or fetch the feed, but uses a registry result or feed the proxy already
-cached. The alert
+≥ 80, fair ≥ 60, poor ≥ 35, bad below. It is cached per server identity and version, with the signals
+listed in [`mcp-proxy/README.md`](../mcp-proxy/README.md). Every signal is local (the launch config and the
+server's own tool metadata): nothing is fetched and no package is read. The alert
 (category `MCP: server reputation`) carries the server label, a keyed identity hash, the score, the
 band and category codes, never a package name, path, argument or env var. It is posted on first sight or
 a version change when the band is below good. `mcpReputation.blockBelow` refuses calls to a server
 scoring below it on an enrolled device and coaches on an unenrolled one; `mcpReputation.enabled: false`
 turns it off.
-
-**Repository link** (`cli/mcp-repo-link.mjs`, pure half in `data/repo-link.js`). Part of the opt-in
-registry lookup, so it runs in the proxy only; the hook reuses its cached result. It asks whether the
-package links to a real repository that is actually its own. Registry provenance comes first: npm's
-`dist.attestations` (the SLSA predicate's workflow repository) or PyPI Trusted Publishing
-(`attestation_bundles[].publisher.repository`), compared with the repository the package declares.
-Otherwise the repository's own manifest on github.com or gitlab.com (`package.json` `name`,
-`pyproject.toml`, `setup.cfg`, `setup.py`) must name the same package, at the declared directory or the
-root; for a monorepo root up to 6 candidate folders are tried. Reason codes: `repo-mismatch` (30,
-provenance or the manifest names another package), `repo-unreachable` (15, the host says the repository
-is not publicly there), `repo-missing` (5, nothing declared or unparseable). Timeouts, 5xx, 429, a host
-it cannot read and a monorepo where the package is not found are evidence only, never a signal. Bounds:
-4 s per request, 10 s in total, at most 12 requests, redirects followed by hand (at most two) and only
-within the registries, github.com and gitlab.com; only public package and repository names are sent.
-Measured on 325 popular servers: provenance 128, verified 80, none declared 98, unverified 7,
-unreachable 8, mismatch 2, one of them a false positive after a rename (`blender-mcp`).
 
 **Remote servers: the HTTP gateway.** [`mcp-gateway/`](../mcp-gateway/README.md) applies the same
 tool-call and tool-result checks to remote (Streamable HTTP / SSE) MCP servers as a local reverse proxy
@@ -3042,7 +3023,7 @@ Stated rather than papered over.
   alias, function, loop, task runner or editor not listed, `svn checkout` / `hg clone` / `degit`, and an
   archive whose unpacked directory is entered by an absolute path. A PowerShell command reaches the
   detector with PowerShell's grammar only from a `PowerShell` tool call; elsewhere it is read as POSIX. A one-line clone-and-run in an unfenced document that
-  a caller scans with no context (`moorai-scan` on a file) is reported. Not exercised by any benign corpus
+  a caller scans with no context is reported. Not exercised by any benign corpus
   as a pair; only the pinned quiet cases are evidence of precision.
 - **`egress-credential-shaped` (#65, `block`) fires on a long API URL after `-d`.** Measured on v1.7.0 and
   unchanged here: `curl -d @payload.json https://api.example.com/v1/items` is denied, because the
@@ -3318,14 +3299,13 @@ download or temp path, on pickle / joblib / dill / cloudpickle / `read_pickle` o
 PyTorch 2.6 and later default to `weights_only=True` (PyTorch 2.6.0 release notes: the deprecation
 "flipped `torch.load` to use `weights_only=True` by default").
 
-**A model download is a report and a hand-off, not a scan.** `model-download`
+**A model download is a report, not a scan.** `model-download`
 (`data/detectors-model-download.js`, `data/model-download.js`) fires on a Bash command that fetches model
 weights: `ollama pull`, `huggingface-cli download` / `hf download`, `git lfs pull`, a `git clone` from the
 Hugging Face hub, and `curl` / `wget` of a URL ending in a model extension that lands in a file. It is
-`notify` on #76 and yields to `model-unsafe-load`. The hook queues the download's target; the static model
-scanner (`cli/model-scan.mjs`) reads the files in a detached worker after the download settles. The scan's
-own verdicts are posture alerts (`MODEL_FILE_UNSAFE` / `MODEL_FILE_SUSPICIOUS`, #76), described in
-docs/CAPABILITY_SPEC.md "Static model-file scanning".
+`notify` on #76 and yields to `model-unsafe-load`. The downloaded files are not inspected (the model-file
+scanner was removed in v1.48.0); which model files an agent may load is model provenance pinning
+(docs/CAPABILITY_SPEC.md "Model provenance pinning").
 
 Each of the five detectors is a broad prefilter plus a `refine` that carries the decision, and each
 `refine` requires **two** independent things, for the reason §3 and `obf-deliberate-obscurity` already

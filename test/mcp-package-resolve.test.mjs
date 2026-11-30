@@ -1,10 +1,10 @@
-// resolveMcpPackages — MCP server launch command → registry package reference. Offline, pure.
+// resolveLaunch — MCP server launch command → registry package reference. Offline, pure.
 //
 //   node --test test/mcp-package-resolve.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { resolveMcpPackages, resolveLaunch, parsePackageArg, parseCodexToml } from "../cli/mcp-package/resolve.mjs";
+import { resolveLaunch } from "../cli/mcp-package/resolve.mjs";
 
 const r = (...argv) => resolveLaunch(argv);
 
@@ -45,37 +45,4 @@ test("docker run → docker (flags with values skipped); local paths → local",
   assert.deepEqual(r("uv", "run", "--directory", "/x/y", "server.py"), { ecosystem: "local", path: "/x/y" });
   assert.equal(r("npx", "-y", "./local-dir").ecosystem, "unknown");
   assert.equal(r("npx", "github:user/repo").ecosystem, "unknown");
-});
-
-test("config shapes: mcpServers, servers, context_servers (Zed), mcp.servers, nested projects, arrays, command strings", () => {
-  const cfg = {
-    mcpServers: { fs: { command: "npx", args: ["-y", "@modelcontextprotocol/server-filesystem"] } },
-    projects: { "/some/dir": { mcpServers: { f: { command: "uvx", args: ["mcp-server-fetch"] } } } },
-    mcp: { servers: { g: { command: "pnpm", args: ["dlx", "g-srv"] } } },
-    context_servers: { z: { command: { path: "bunx", args: ["z-srv@1.0.0"] } } },
-    servers: { d: { command: "docker", args: ["run", "-i", "img/x"] } },
-    list: [{ mcpServers: [{ name: "c", command: "npx -y c-srv" }] }]
-  };
-  const got = resolveMcpPackages(cfg).map((x) => `${x.ecosystem}:${x.name || x.path}`).sort();
-  assert.deepEqual(got, ["docker:img/x", "npm:@modelcontextprotocol/server-filesystem", "npm:c-srv", "npm:g-srv", "npm:z-srv", "pypi:mcp-server-fetch"]);
-  // JSON text works the same, and duplicates collapse.
-  const dup = JSON.stringify({ mcpServers: { a: { command: "npx", args: ["x-srv"] }, b: { command: "npx", args: ["-y", "x-srv"] } } });
-  assert.equal(resolveMcpPackages(dup).length, 1);
-});
-
-test("Codex TOML [mcp_servers.x] with single- and multi-line args", () => {
-  const toml = `model = "o3"\n\n[mcp_servers.fetch]\ncommand = "uvx"\nargs = ["mcp-server-fetch==1.0.0"]\n\n[mcp_servers.fs]\ncommand = "npx"\nargs = [\n  "-y",\n  "@modelcontextprotocol/server-filesystem",\n]\nenv = { "A" = "b" }\n\n[other]\ncommand = "npx"\nargs = ["ignored"]\n`;
-  assert.equal(parseCodexToml(toml).length, 2);
-  assert.deepEqual(resolveMcpPackages(toml), [
-    { ecosystem: "pypi", name: "mcp-server-fetch", version: "1.0.0" },
-    { ecosystem: "npm", name: "@modelcontextprotocol/server-filesystem", version: null }
-  ]);
-});
-
-test("parsePackageArg: npm:/pypi: specs, and rejects anything else", () => {
-  assert.deepEqual(parsePackageArg("npm:@modelcontextprotocol/server-filesystem@2025.8.21"), { ecosystem: "npm", name: "@modelcontextprotocol/server-filesystem", version: "2025.8.21" });
-  assert.deepEqual(parsePackageArg("pypi:mcp-server-fetch"), { ecosystem: "pypi", name: "mcp-server-fetch", version: null });
-  assert.equal(parsePackageArg("cargo:serde"), null);
-  assert.equal(parsePackageArg("npm:../../etc"), null);
-  assert.equal(parsePackageArg("npm:https://evil.example/x.tgz"), null);
 });

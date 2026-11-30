@@ -7,9 +7,6 @@
 //                                                   "scp a.a.a…" 103 / 1546 / 5954ms  (one start)
 //   agent-behavior OBFUSCATION_RE                   "curl x "    12 /  182 /   723ms
 //   enforcement coachMessage's trailing-dash strip  " "         108 / 1691 /  6758ms
-//   repo-link `dynamic =` / setup.cfg `name =`      "\n"        101 / 1563 /  6212ms (each)
-//   repo-link tomlString / tomlArray (new RegExp)   "\n"        same shape, found by the sweep: the pyproject
-//                                                               path hit tomlString before the line above
 // Root causes: a command word (curl, scp) or "@" was a start at every occurrence, and each failed start ran
 // to the end of its segment; "scp a.a.a…" also had two overlapping runs `[\w.-]+@?[\w.-]+`; `\s*[—-]` and
 // `^\s*` (with /m) retried every position of one blank run, each running to the end of it.
@@ -23,21 +20,20 @@
 // EQUIVALENCE. Same first match (index, text, groups) as the pre-fix pattern over every tracked file (whole
 // and line by line), every JSON string leaf, the inbound corpus, the agentic-security-benchmark files and the
 // node_modules texts (243,876 texts), and on 250k seeded strings each. PATHISH (the only /g user here) and
-// OBFUSCATION_RE also have the same /g matches. UPLOAD's curl and scp and repo-link's two /m patterns do
-// NOT, under /g only: an earlier start inside a previous /g match now blocks a later one (MEASURED: 14 files
-// or lines for curl, 2 for scp, 0 for repo-link on the corpora). All of them are only ever used with .test()
+// OBFUSCATION_RE also have the same /g matches. UPLOAD's curl and scp do NOT, under /g only: an earlier
+// start inside a previous /g match now blocks a later one (MEASURED: 14 files or lines for curl, 2 for scp
+// on the corpora). All of them are only ever used with .test()
 // or a single .exec() — no /g flag, pinned below — so no verdict can change.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { taskFeatures, actionTargets } from "../data/intent-alignment.js";
 import { coachMessage } from "../data/enforcement.js";
-import { manifestInfo } from "../data/repo-link.js";
 import { contentTells } from "../data/agent-behavior.js";
 import { scalingRatio } from "./timing.mjs";
 
 // The live regex, read from the module's source (these are module-private): the literal that begins at the
-// first "/" after `marker`, or the template string of `new RegExp(` after `marker` with ${key} filled in.
+// first "/" after `marker`.
 const src = (f) => readFileSync(new URL(`../data/${f}`, import.meta.url), "utf8");
 function literal(file, marker) {
   const s = src(file), at = s.indexOf(marker);
@@ -55,15 +51,6 @@ function literalAt(s, i) {
   while (/[a-z]/.test(s[k])) k++;
   return new RegExp(s.slice(i + 1, j), s.slice(j + 1, k));
 }
-function template(file, marker, key) {
-  const s = src(file), at = s.indexOf(marker);
-  assert.ok(at >= 0, `${file}: marker ${JSON.stringify(marker)} is gone`);
-  const i = s.indexOf("`", at + marker.length), j = s.indexOf("`", i + 1);
-  const flags = /^\s*,\s*"([a-z]*)"/.exec(s.slice(j + 1))[1];
-  // Cooking the template by hand: its only escape is a doubled backslash, its only substitution ${key}.
-  return new RegExp(s.slice(i + 1, j).replace("${key}", key).replace(/\\\\/g, "\\"), flags);
-}
-
 const first = (re, s) => { const m = new RegExp(re.source, re.flags.replace("g", "")).exec(s); return m ? JSON.stringify([m.index, ...m]) : null; };
 const all = (re, s) => JSON.stringify([...s.matchAll(new RegExp(re.source, re.flags.replace("g", "") + "g"))].map((m) => [m.index, ...m]));
 const rep = (u) => (n) => u.repeat(Math.ceil(n / u.length)).slice(0, n);
@@ -84,21 +71,13 @@ const OLD = {
   curl: /\bcurl\b[^\n;|&]*?(?:\s-(?:[a-zA-Z]*d|F|T)\b|\s--(?:data(?:-binary|-raw|-urlencode|-ascii)?|form|upload-file|json)\b|\s-X\s*(?:POST|PUT|PATCH)\b|\s--request\s+(?:POST|PUT|PATCH)\b)/i,
   scp: /\b(?:scp|rsync|sftp)\b[^\n;|&]*?\s[\w.-]+@?[\w.-]+:/i,
   OBFUSCATION_RE: /\b(eval\s*\(\s*atob|atob\s*\(|base64\s+-d|FromBase64String|[A-Za-z0-9+/]{160,}={0,2})\b|curl\s[^|]*\|\s*(ba)?sh/i,
-  dash: /\s*[—-]\s*$/,
-  dynamic: /^\s*dynamic\s*=.*\bname\b/m,
-  cfgName: /^\s*name\s*=\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*$/m,
-  tomlString: (key) => new RegExp(`^\\s*${key}\\s*=\\s*["']([^"'\\n]+)["']`, "m"),
-  tomlArray: (key) => new RegExp(`^\\s*${key}\\s*=\\s*\\[([\\s\\S]*?)\\]`, "m")
+  dash: /\s*[—-]\s*$/
 };
 const NEW = {
   PATHISH: () => literal("intent-alignment.js", "const PATHISH = "),
   curl: () => literal("intent-alignment.js", "const UPLOAD = ["),
   OBFUSCATION_RE: () => literal("agent-behavior.js", "const OBFUSCATION_RE = "),
-  dash: () => literal("enforcement.js", "coachReason(reason).replace("),
-  dynamic: () => literal("repo-link.js", "const dynamic = !name && "),
-  cfgName: () => literal("repo-link.js", `if (f === "setup.cfg") {`),
-  tomlString: (key) => template("repo-link.js", "const tomlString = (sec, key) => { const m = new RegExp(", key),
-  tomlArray: (key) => template("repo-link.js", "function tomlArray(sec, key) {", key)
+  dash: () => literal("enforcement.js", "coachReason(reason).replace(")
 };
 // scp: the UPLOAD entry on its own line (an `if (/\b(?:scp…/` elsewhere is not one).
 NEW.scp = () => {
@@ -241,41 +220,3 @@ test("coachMessage: the trailing-dash strip matches exactly as before", () => {
   });
 });
 
-// ---- repo-link: manifestInfo ----
-
-test("REDOS: manifestInfo scales linearly on runs of blank lines (pyproject.toml and setup.cfg)", () => {
-  // MEASURED: new 6.7-8.3x; pre-fix ~60x (101ms at 15k, 1563ms at 60k for each of the four).
-  const shapes = {
-    "pyproject [project]": ["pyproject.toml", (n) => "[project]\n" + rep("\n")(n)],          // tomlString, then `dynamic =`
-    "pyproject [project] spaced": ["pyproject.toml", (n) => "[project]\n" + rep(" \n")(n)],
-    "pyproject [tool.uv.workspace]": ["pyproject.toml", (n) => "[tool.uv.workspace]\n" + rep("\n")(n)], // tomlArray
-    "setup.cfg [metadata]": ["setup.cfg", (n) => "[metadata]\n" + rep("\n")(n)]
-  };
-  for (const [name, [file, mk]] of Object.entries(shapes)) linear(`manifestInfo ${name}`, mk, (s) => manifestInfo(file, s));
-});
-
-test("manifestInfo: realistic manifests read exactly as before", () => {
-  assert.deepEqual(manifestInfo("pyproject.toml", "[project]\n\n\ndynamic = [\"version\", \"name\"]\n"), { name: null, workspaces: [], dynamic: true });
-  assert.deepEqual(manifestInfo("pyproject.toml", "[project]\n\nname = \"x\"\n[tool.uv.workspace]\n\nmembers = [\"a\", \"b\"]\n"), { name: "x", workspaces: ["a", "b"], dynamic: false });
-  assert.deepEqual(manifestInfo("pyproject.toml", "[tool.poetry]\n\n  name = 'p'\n"), { name: "p", workspaces: [], dynamic: false });
-  assert.deepEqual(manifestInfo("setup.cfg", "[metadata]\n\n  \nname = my-pkg\n"), { name: "my-pkg", workspaces: [], dynamic: false });
-  assert.deepEqual(manifestInfo("setup.cfg", "[metadata]\nname = my pkg\n"), { name: null, workspaces: [], dynamic: true });
-});
-
-test("repo-link: the four patterns give the same first match (index, text, groups) as before on 200k seeded strings each", () => {
-  const toks = ["dynamic", "=", "name", "members", " ", "\n", "x", "\t", "\r", "names", "_", "dynamic =", "\n\n", "\"a\"", "'b'", "[", "]", "A1", ".", "-", "name = ", "!", "members = [", "name=\"a\""];
-  const pairs = [
-    ["dynamic", OLD.dynamic, NEW.dynamic()], ["setup.cfg name", OLD.cfgName, NEW.cfgName()],
-    ["tomlString(name)", OLD.tomlString("name"), NEW.tomlString("name")], ["tomlArray(members)", OLD.tomlArray("members"), NEW.tomlArray("members")]
-  ];
-  for (const [name, A, B] of pairs) {
-    assert.ok(!B.global, `${name}: used with a single .exec()/.test(); it must not be /g`);
-    let hits = 0;
-    seeded(toks, 200000, 0x165667b1 ^ name.length, (s) => {
-      const f = first(A, s);
-      if (f) hits++;
-      assert.equal(first(B, s), f, `${name}: first match differs on ${JSON.stringify(s)}`);
-    });
-    assert.ok(hits > 1000, `${name}: the seeded strings must exercise matches (got ${hits})`);
-  }
-});
